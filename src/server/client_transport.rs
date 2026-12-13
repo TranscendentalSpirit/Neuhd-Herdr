@@ -44,6 +44,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 #[cfg(unix)]
 const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Upper bound on bytes queued for one client's control stream. A client that
+/// stops reading would otherwise grow this queue without limit; crossing the
+/// cap fails the send, which disconnects only that client. 32x the 2 MiB frame
+/// limit, so a healthy client never reaches it.
+const MAX_CLIENT_CONTROL_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Maximum input payload size (bytes) for a single `ClientMessage::Input`.
 const MAX_INPUT_PAYLOAD: usize = 1024 * 1024; // 1 MB
 const MAX_CLIENT_SHELL_DIMENSION: u16 = 4096;
@@ -273,6 +279,7 @@ struct ClientWriterQueue {
 #[derive(Debug, Default)]
 struct ClientWriterQueueState {
     control: VecDeque<Vec<u8>>,
+    control_bytes: usize,
     ordered: VecDeque<Vec<u8>>,
     render: Option<Vec<u8>>,
     senders: usize,
@@ -312,6 +319,18 @@ impl ClientWriterQueue {
         if !state.writer_alive {
             return Err(SendError(data));
         }
+        // A single oversized message is still accepted into an empty queue.
+        if !state.control.is_empty()
+            && state.control_bytes.saturating_add(data.len()) > MAX_CLIENT_CONTROL_QUEUE_BYTES
+        {
+            warn!(
+                queued_bytes = state.control_bytes,
+                queued_messages = state.control.len(),
+                "client control queue over budget; client is not reading"
+            );
+            return Err(SendError(data));
+        }
+        state.control_bytes = state.control_bytes.saturating_add(data.len());
         state.control.push_back(data);
         self.ready.notify_one();
         Ok(())
@@ -357,6 +376,7 @@ impl ClientWriterQueue {
         let mut state = self.lock_state();
         loop {
             if let Some(data) = state.control.pop_front() {
+                state.control_bytes = state.control_bytes.saturating_sub(data.len());
                 return Some(ClientWriteItem::Control(data));
             }
             if let Some(data) = state.ordered.pop_front() {
@@ -1534,6 +1554,36 @@ mod tests {
         let mut bytes = Vec::new();
         protocol::write_message(&mut bytes, message).expect("frame server message");
         bytes
+    }
+
+    #[test]
+    fn client_control_queue_is_byte_bounded_and_drains() {
+        let (writer, queue) = test_queue_writer();
+        let chunk = MAX_CLIENT_CONTROL_QUEUE_BYTES / 4;
+        for _ in 0..4 {
+            writer.control.send(vec![0; chunk]).expect("within budget");
+        }
+        assert!(
+            writer.control.send(vec![0; 1]).is_err(),
+            "a client that stops reading must not queue past the budget"
+        );
+
+        assert!(matches!(queue.recv(), Some(ClientWriteItem::Control(_))));
+        writer
+            .control
+            .send(vec![0; chunk])
+            .expect("draining frees budget");
+        assert_eq!(queue.lock_state().control_bytes, chunk * 4);
+    }
+
+    #[test]
+    fn client_control_queue_accepts_one_oversized_message_when_empty() {
+        let (writer, _queue) = test_queue_writer();
+        writer
+            .control
+            .send(vec![0; MAX_CLIENT_CONTROL_QUEUE_BYTES + 1])
+            .expect("empty queue accepts a single large message");
+        assert!(writer.control.send(vec![0; 1]).is_err());
     }
 
     #[test]
