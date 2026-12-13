@@ -1759,6 +1759,176 @@
           ],
           "type": "object"
         },
+        "DockArea": {
+          "description": "A pane-area size in cells.",
+          "properties": {
+            "height": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "type": "object"
+        },
+        "DockEdge": {
+          "description": "The side of the target on which docked content lands.",
+          "enum": [
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ],
+          "type": "string"
+        },
+        "DockExpectation": {
+          "description": "Structural fingerprints of the source and destination tabs, as reported by a dry run.\nTerminal output and agent status never change them; splits, ratios, membership, and zoom do.",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "target"
+          ],
+          "type": "object"
+        },
+        "DockSource": {
+          "description": "Content a dock moves.",
+          "oneOf": [
+            {
+              "description": "One pane.",
+              "properties": {
+                "kind": {
+                  "const": "pane",
+                  "type": "string"
+                },
+                "pane_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Every pane of one tab, keeping the tab's internal splits and proportions.",
+              "properties": {
+                "kind": {
+                  "const": "tab",
+                  "type": "string"
+                },
+                "tab_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "tab_id"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "DockTarget": {
+          "description": "Where docked content goes.",
+          "oneOf": [
+            {
+              "description": "Beside one pane, splitting only that pane's cells. Requires `edge`.",
+              "properties": {
+                "kind": {
+                  "const": "pane",
+                  "type": "string"
+                },
+                "pane_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "pane_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Beside a tab's whole layout. Requires `edge`.",
+              "properties": {
+                "kind": {
+                  "const": "tab",
+                  "type": "string"
+                },
+                "tab_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "tab_id"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Into a new tab (detach). Defaults to the source's space.",
+              "properties": {
+                "kind": {
+                  "const": "new_tab",
+                  "type": "string"
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "workspace_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Into a new space (detach).",
+              "properties": {
+                "kind": {
+                  "const": "new_workspace",
+                  "type": "string"
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "EmptyParams": {
           "type": "object"
         },
@@ -2228,6 +2398,78 @@
           ],
           "type": "object"
         },
+        "LayoutDockParams": {
+          "properties": {
+            "area": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/DockArea"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pane-area size used for the reported geometry and the minimum-size check. Defaults to the\nserver's current view."
+            },
+            "dry_run": {
+              "description": "Validate and report the planned result without changing anything.",
+              "type": "boolean"
+            },
+            "edge": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/DockEdge"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Required for `pane` and `tab` targets."
+            },
+            "expected": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/DockExpectation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Fingerprints from a dry run. A mismatch rejects the dock unchanged with `layout_changed`."
+            },
+            "focus": {
+              "default": true,
+              "description": "Focus the moved content after a successful dock.",
+              "type": "boolean"
+            },
+            "ratio": {
+              "description": "Share of the new split given to the docked content (0.1–0.9, default 0.5).",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "request_key": {
+              "description": "Idempotency key scoped to the server process. Repeating a key returns the first result\nwithout applying the dock again.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "$ref": "#/schemas/request/$defs/DockSource"
+            },
+            "target": {
+              "$ref": "#/schemas/request/$defs/DockTarget"
+            }
+          },
+          "required": [
+            "source",
+            "target"
+          ],
+          "type": "object"
+        },
         "LayoutExportParams": {
           "properties": {
             "pane_id": {
@@ -2579,6 +2821,55 @@
               ]
             }
           },
+          "type": "object"
+        },
+        "PaneExcerptRevision": {
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane_id",
+            "revision"
+          ],
+          "type": "object"
+        },
+        "PaneExcerptsParams": {
+          "description": "Batched, bounded tail excerpts of live terminal rows for overview summaries.\n\nEach excerpt follows the live bottom of the terminal (not a scrolled-back viewport): the\nlast rendered rows up to the cursor or last content row on the primary screen, or the last\nrows of the live alternate screen. Trailing blank padding is trimmed; blank rows inside the\nexcerpt are kept. Terminals whose revision matches `known` return no rows.",
+          "properties": {
+            "format": {
+              "$ref": "#/schemas/request/$defs/ReadFormat",
+              "default": "text"
+            },
+            "known": {
+              "items": {
+                "$ref": "#/schemas/request/$defs/PaneExcerptRevision"
+              },
+              "type": "array"
+            },
+            "lines": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pane_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "pane_ids",
+            "lines"
+          ],
           "type": "object"
         },
         "PaneFocusDirectionParams": {
@@ -6312,6 +6603,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.excerpts",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneExcerptsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "layout.dock",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/LayoutDockParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6791,6 +7114,65 @@
             "failed"
           ],
           "type": "string"
+        },
+        "DockExpectation": {
+          "description": "Structural fingerprints of the source and destination tabs, as reported by a dry run.\nTerminal output and agent status never change them; splits, ratios, membership, and zoom do.",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "target"
+          ],
+          "type": "object"
+        },
+        "DockPaneIdChange": {
+          "description": "A moved pane whose public ID changed. Cross-space docks renumber moved panes in their new\nspace; the previous ID keeps resolving to the same pane as an alias.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "previous_pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "previous_pane_id",
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "DockPlannedPane": {
+          "description": "One pane of the destination tab in the result geometry.",
+          "properties": {
+            "focused": {
+              "type": "boolean"
+            },
+            "moved": {
+              "description": "Whether this pane is part of the moved content.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "description": "Public pane ID: the current ID for a dry run, the final ID after a commit.",
+              "type": "string"
+            },
+            "rect": {
+              "$ref": "#/schemas/success_response/$defs/PaneLayoutRect",
+              "description": "Cell rectangle after pane chrome (borders and gaps), in the coordinates of `area`."
+            }
+          },
+          "required": [
+            "pane_id",
+            "moved",
+            "focused",
+            "rect"
+          ],
+          "type": "object"
         },
         "EventData": {
           "oneOf": [
@@ -7696,6 +8078,123 @@
           ],
           "type": "object"
         },
+        "LayoutDockResult": {
+          "properties": {
+            "area": {
+              "$ref": "#/schemas/success_response/$defs/PaneLayoutRect"
+            },
+            "changed": {
+              "description": "True only when a dock was applied.",
+              "type": "boolean"
+            },
+            "closed_tab_id": {
+              "description": "The emptied source tab, removed after the dock.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "closed_workspace_id": {
+              "description": "The emptied source space, removed after the dock. Worktree checkouts are never touched.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created_tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TabInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "created_workspace": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/WorkspaceInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "expected": {
+              "$ref": "#/schemas/success_response/$defs/DockExpectation",
+              "description": "Fingerprints of the state this result was planned against."
+            },
+            "focused_pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id_changes": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/DockPaneIdChange"
+              },
+              "type": "array"
+            },
+            "panes": {
+              "description": "The destination tab after the dock, in layout order.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/DockPlannedPane"
+              },
+              "type": "array"
+            },
+            "replayed": {
+              "description": "The result of an earlier commit with the same `request_key`; this request changed\nnothing, and the IDs and layouts are those reported when the dock was applied.",
+              "type": "boolean"
+            },
+            "source_layout": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneLayoutSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The source tab after the dock, when it still exists and differs from the destination."
+            },
+            "tab_id": {
+              "description": "Destination tab; absent for a dry run into a new tab or space.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "target_layout": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneLayoutSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "workspace_id": {
+              "description": "Destination space; absent for a dry run into a new space.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "changed",
+            "expected",
+            "area",
+            "panes"
+          ],
+          "type": "object"
+        },
         "LayoutNode": {
           "oneOf": [
             {
@@ -7821,6 +8320,37 @@
             "up",
             "down",
             "layout"
+          ],
+          "type": "object"
+        },
+        "PaneExcerpt": {
+          "properties": {
+            "alternate_screen": {
+              "description": "Rows come from the live screen of a full-screen (alternate screen) program.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "unchanged": {
+              "description": "The caller's known revision is current; `rows` is empty.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "pane_id",
+            "revision"
           ],
           "type": "object"
         },
@@ -10413,6 +10943,49 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Overview excerpts, in request order. Unknown pane IDs are listed in `missing`.",
+              "properties": {
+                "excerpts": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneExcerpt"
+                  },
+                  "type": "array"
+                },
+                "missing": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_excerpts",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "excerpts"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A planned (dry run) or applied `layout.dock`.",
+              "properties": {
+                "dock": {
+                  "$ref": "#/schemas/success_response/$defs/LayoutDockResult"
+                },
+                "type": {
+                  "const": "layout_dock",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "dock"
               ],
               "type": "object"
             }

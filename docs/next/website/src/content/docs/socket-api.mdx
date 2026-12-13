@@ -103,9 +103,9 @@ Raw socket method names use dot notation:
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
+| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output`, `pane.excerpts` |
 | Popup | `popup.close` |
-| Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
+| Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio`, `layout.dock` |
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
@@ -293,6 +293,50 @@ Cross-workspace moves keep the internal pane and terminal alive but assign a new
 public pane id in the destination workspace. Subscribers can listen for
 `pane.moved`; Herdr does not emit fake pane close/create events for the moved
 terminal process.
+
+`layout.dock` places a running pane, or a whole tab with its splits intact, on
+any side of a pane or of a whole tab, or into a new tab or workspace. It is what
+the TUI's pane grips and tab drags use, and it either applies completely or
+changes nothing:
+
+```json
+{"id":"req_dock_plan","method":"layout.dock","params":{"source":{"kind":"pane","pane_id":"w1:p3"},"target":{"kind":"tab","tab_id":"w2:t1"},"edge":"left","area":{"width":120,"height":40},"dry_run":true}}
+{"id":"req_dock","method":"layout.dock","params":{"source":{"kind":"pane","pane_id":"w1:p3"},"target":{"kind":"tab","tab_id":"w2:t1"},"edge":"left","area":{"width":120,"height":40},"expected":{"source":"03a26e20ac22c6e3","target":"86feea4e220faa58"},"request_key":"drop-1"}}
+{"id":"req_dock_tab","method":"layout.dock","params":{"source":{"kind":"tab","tab_id":"w1:t2"},"target":{"kind":"pane","pane_id":"w1:p1"},"edge":"bottom"}}
+{"id":"req_detach","method":"layout.dock","params":{"source":{"kind":"pane","pane_id":"w1:p2"},"target":{"kind":"new_workspace","label":"logs"}}}
+```
+
+Pane and tab targets require `edge: "left" | "right" | "top" | "bottom"`;
+`ratio` (0.1–0.9, default 0.5) is the moved content's share. A pane target
+splits only that pane; a tab target docks beside the tab's whole layout. Docking
+inside the source tab rearranges it and keeps every public id. `focus` defaults
+to `true`.
+
+A `dry_run` returns the exact pane rectangles for `area` (pane borders and gaps
+applied) and an `expected` pair of layout fingerprints without changing
+anything. Sending `expected` with the commit rejects it with `layout_changed` if
+either tab changed in between. A repeated `request_key` returns the earlier
+result with `replayed: true` instead of docking twice; reusing a key for a
+different dock is `invalid_params`.
+
+Rejections change nothing and emit no events. Codes are `invalid_params`,
+`source_not_found`, `target_not_found`, `invalid_relationship`, `no_change`,
+`zoomed_tab`, `unsupported_source` (temporary overlay panes), `worktree_parent_source` (the
+dock would empty a workspace that leads a worktree group),
+`worktree_operation_in_progress`, `layout_changed`, and `too_small` (a pane would
+end up smaller than 8×4 cells in `area`, or the server's current terminal area
+when `area` is omitted).
+
+The response is `type: "layout_dock"` with `changed`, `panes` (the destination
+tab in layout order, each with `moved`, `focused`, and `rect`),
+`pane_id_changes`, the destination `workspace_id` and `tab_id`,
+`focused_pane_id`, `target_layout`, optional `source_layout`, created workspace
+or tab records, and closed tab or workspace ids. Terminals keep running.
+Cross-workspace docks renumber the moved panes in the destination and keep their
+previous ids as aliases. A workspace emptied by a dock is closed; worktree
+checkouts are never touched. Events follow `pane.move`: one `pane.moved` per
+moved pane, plus tab and workspace created or closed events and
+`layout.updated`.
 
 `pane.zoom` toggles, enables, or disables zoom for the target pane's tab:
 
@@ -853,6 +897,20 @@ herdr pane read w1:p1 --source detection
 
 `recent-unwrapped` is useful for logs because it ignores soft wrapping.
 `detection` returns the bottom-buffer snapshot used by agent screen detection.
+
+`pane.excerpts` summarizes many panes at once, for overviews like the TUI's
+Compact view. It returns the last rendered rows at the live bottom of each
+terminal, never a scrolled-back viewport, and never resizes or scrolls anything:
+
+```json
+{"id":"req_excerpts","method":"pane.excerpts","params":{"pane_ids":["w1:p1","w1:p2"],"lines":4,"format":"text","known":[{"pane_id":"w1:p2","revision":42}]}}
+```
+
+`lines` is 1–20. At most 64 panes and 64 `known` entries go in one request.
+Each excerpt carries an opaque `revision`. A pane whose `known` revision still
+matches returns `unchanged: true` without rows, so polling quiet panes is cheap.
+Excerpts from a full-screen program carry `alternate_screen: true`. Unknown ids
+are listed in `missing`.
 
 ## Waiting for state
 
