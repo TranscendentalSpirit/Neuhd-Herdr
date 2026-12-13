@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn headless_deadline_can_suppress_git_refresh_timer() {
-        let mut app = test_app(&crate::config::Config::default());
+        let mut app = test_app(&config_with_branch_row());
         app.state.workspaces.push(Workspace::test_new("test"));
         let now = Instant::now();
         app.last_git_remote_status_refresh = now - GIT_REMOTE_STATUS_REFRESH_INTERVAL;
@@ -764,7 +764,7 @@ mod tests {
 
     #[test]
     fn git_refresh_due_request_survives_in_flight_refresh() {
-        let mut app = test_app(&crate::config::Config::default());
+        let mut app = test_app(&config_with_branch_row());
         let now = Instant::now();
         app.git_refresh_in_flight = true;
 
@@ -785,6 +785,11 @@ mod tests {
             .git_refresh_deadline()
             .expect("refresh should be due once a workspace exists");
         assert!(deadline <= Instant::now());
+    }
+
+    // The default space rows omit git details, so git refresh needs a row that shows them.
+    fn config_with_branch_row() -> crate::config::Config {
+        toml::from_str("[ui.sidebar.spaces]\nrows = [[\"state_icon\", \"workspace\"], [\"branch\", \"git_status\"]]\n").unwrap()
     }
 
     fn test_app(config: &crate::config::Config) -> super::super::App {
