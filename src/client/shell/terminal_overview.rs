@@ -23,8 +23,8 @@ use super::render::{display_width, put_text};
 use super::*;
 
 /// Row-count presets offered by the toolbar and context menus.
-pub(super) const OVERVIEW_LINE_PRESETS: [u16; 4] = [1, 4, 8, 12];
-pub(super) const OVERVIEW_DEFAULT_LINES: u16 = 4;
+pub(super) const OVERVIEW_LINE_PRESETS: [u16; 4] = [1, 4, 5, 10];
+pub(super) const OVERVIEW_DEFAULT_LINES: u16 = 5;
 pub(super) const OVERVIEW_MAX_LINES: u16 = crate::api::schema::PANE_EXCERPTS_MAX_LINES;
 /// Busy summaries refresh at most five times per second.
 const OVERVIEW_ACTIVE_INTERVAL: Duration = Duration::from_millis(200);
@@ -142,12 +142,12 @@ impl OverviewOptions {
     }
 }
 
-/// Next row count in the preset ladder (1, 4, 8, 12, then steps of 4 up to the maximum).
+/// Next row count in the preset ladder (1, 4, 5, 10, then steps of 5 up to the maximum).
 pub(super) fn step_overview_lines(current: u16, more: bool) -> u16 {
     let ladder = OVERVIEW_LINE_PRESETS
         .iter()
         .copied()
-        .chain((16..=OVERVIEW_MAX_LINES).step_by(4))
+        .chain((15..=OVERVIEW_MAX_LINES).step_by(5))
         .collect::<Vec<_>>();
     if more {
         ladder
@@ -179,6 +179,48 @@ struct CachedExcerpt {
     lines: u16,
     rows: Vec<String>,
     alternate_screen: bool,
+}
+
+impl CachedExcerpt {
+    /// The rows a card of `lines` rows would show: the live tail, never more than `lines`.
+    fn tail(&self, lines: u16) -> &[String] {
+        &self.rows[self.rows.len().saturating_sub(usize::from(lines))..]
+    }
+
+    /// Stores a fresh excerpt; returns whether anything visible changed.
+    ///
+    /// The server bumps its revision on every terminal write, including writes that leave the
+    /// last rows untouched (cursor moves, redraws above the tail). A card whose text is
+    /// identical keeps its cache and reports no change, so it neither repaints nor speeds up
+    /// polling.
+    fn refresh(
+        &mut self,
+        revision: u64,
+        lines: u16,
+        rows: Vec<String>,
+        alternate_screen: bool,
+    ) -> bool {
+        let same_text = self.tail(lines) == rows.as_slice();
+        let changed = !same_text || self.alternate_screen != alternate_screen;
+        self.revision = revision;
+        self.lines = lines;
+        self.alternate_screen = alternate_screen;
+        if !same_text {
+            self.rows = rows;
+        } else if self.rows.len() > rows.len() {
+            // Same visible text: keep the allocation and drop rows no longer requested.
+            let excess = self.rows.len() - rows.len();
+            self.rows.drain(..excess);
+        }
+        changed
+    }
+}
+
+/// Row `row` of a card that is always `lines` rows tall: the excerpt's live tail, padded with
+/// blank rows when the terminal has fewer rows than the card.
+fn card_row(rows: &[String], lines: u16, row: usize) -> &str {
+    let tail = &rows[rows.len().saturating_sub(usize::from(lines))..];
+    tail.get(row).map_or("", String::as_str)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +292,8 @@ pub(super) struct TerminalOverview {
     viewport_rows: u16,
     card_rows: u16,
     next_poll: Option<Instant>,
+    /// When the last excerpt batch was sent; keeps forced refreshes under the 5/sec cap.
+    last_request: Option<Instant>,
     refresh_requested: bool,
     capability: OverviewCapability,
     last_error: Option<String>,
@@ -279,6 +323,7 @@ impl TerminalOverview {
         self.selected = None;
         self.scroll = 0;
         self.next_poll = None;
+        self.last_request = None;
         self.refresh_requested = true;
         self.capability = OverviewCapability::Unknown;
         self.last_error = None;
@@ -294,10 +339,17 @@ impl TerminalOverview {
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        let poll = (self.options.mode == OverviewMode::Compact)
-            .then_some(self.next_poll)
+        let compact = self.options.mode == OverviewMode::Compact;
+        let poll = compact.then_some(self.next_poll).flatten();
+        // A forced refresh held back by the 5/sec cap must still wake the loop once allowed.
+        let capped_refresh = (compact && self.refresh_requested)
+            .then(|| {
+                self.last_request
+                    .map(|sent| sent + OVERVIEW_ACTIVE_INTERVAL)
+            })
             .flatten();
         poll.into_iter()
+            .chain(capped_refresh)
             .chain(self.hint.as_ref().map(|(_, deadline)| *deadline))
             .min()
     }
@@ -1140,7 +1192,12 @@ impl ClientShellState {
         if self.overview_request_in_flight() {
             return;
         }
-        let due = self.terminal_overview.refresh_requested
+        // A forced refresh (new row count, a card without rows) still honors the 5/sec cap.
+        let refresh_allowed = self
+            .terminal_overview
+            .last_request
+            .is_none_or(|sent| now.saturating_duration_since(sent) >= OVERVIEW_ACTIVE_INTERVAL);
+        let due = (self.terminal_overview.refresh_requested && refresh_allowed)
             || self
                 .terminal_overview
                 .next_poll
@@ -1166,6 +1223,7 @@ impl ClientShellState {
         pane_ids.truncate(crate::api::schema::PANE_EXCERPTS_MAX_PANES);
         self.terminal_overview.refresh_requested = false;
         self.terminal_overview.next_poll = Some(now + OVERVIEW_RETRY_INTERVAL);
+        self.terminal_overview.last_request = Some(now);
         if pane_ids.is_empty() {
             return;
         }
@@ -1223,16 +1281,28 @@ impl ClientShellState {
                         .skip(start)
                         .map(truncate_row)
                         .collect::<Vec<_>>();
-                    overview.excerpts.insert(
-                        excerpt.pane_id,
-                        CachedExcerpt {
-                            revision: excerpt.revision,
-                            lines,
-                            rows,
-                            alternate_screen: excerpt.alternate_screen,
-                        },
-                    );
-                    changed = true;
+                    match overview.excerpts.get_mut(&excerpt.pane_id) {
+                        Some(cached) => {
+                            changed |= cached.refresh(
+                                excerpt.revision,
+                                lines,
+                                rows,
+                                excerpt.alternate_screen,
+                            );
+                        }
+                        None => {
+                            overview.excerpts.insert(
+                                excerpt.pane_id,
+                                CachedExcerpt {
+                                    revision: excerpt.revision,
+                                    lines,
+                                    rows,
+                                    alternate_screen: excerpt.alternate_screen,
+                                },
+                            );
+                            changed = true;
+                        }
+                    }
                 }
                 for pane_id in missing {
                     changed |= overview.missing.insert(pane_id);
@@ -1676,8 +1746,9 @@ pub(super) fn render_terminal_overview(
                 };
                 match cached {
                     Some(cached) => {
-                        let start = cached.rows.len().saturating_sub(usize::from(options.lines));
-                        if let Some(text) = cached.rows.get(start + row as usize) {
+                        // Blank padding keeps the card `lines` rows tall without drawing.
+                        let text = card_row(&cached.rows, options.lines, row as usize);
+                        if !text.is_empty() {
                             let mut x = content_x;
                             let end = content_x + content_width;
                             for (segment, style) in styled_row_segments(text, base) {
@@ -1725,9 +1796,15 @@ pub(super) fn render_terminal_overview(
         overview
             .missing
             .retain(|pane_id| open.contains(pane_id.as_str()));
-        if overview.visible.iter().any(|pane_id| {
-            !overview.excerpts.contains_key(pane_id) && !overview.missing.contains(pane_id)
-        }) {
+        // Only the first batch worth of cards can be answered; asking for more would re-poll.
+        if overview
+            .visible
+            .iter()
+            .take(crate::api::schema::PANE_EXCERPTS_MAX_PANES)
+            .any(|pane_id| {
+                !overview.excerpts.contains_key(pane_id) && !overview.missing.contains(pane_id)
+            })
+        {
             overview.refresh_requested = true;
         }
         render_overview_hint(buffer, body, overview, palette);
@@ -1808,12 +1885,72 @@ mod tests {
 
     #[test]
     fn line_steps_follow_presets_then_bounded_steps() {
-        assert_eq!(step_overview_lines(4, true), 8);
-        assert_eq!(step_overview_lines(12, true), 16);
+        assert_eq!(OVERVIEW_LINE_PRESETS, [1, 4, 5, 10]);
+        assert_eq!(OVERVIEW_DEFAULT_LINES, 5);
+        assert_eq!(step_overview_lines(1, true), 4);
+        assert_eq!(step_overview_lines(4, true), 5);
+        assert_eq!(step_overview_lines(5, true), 10);
+        assert_eq!(step_overview_lines(10, true), 15);
+        assert_eq!(step_overview_lines(15, true), 20);
         assert_eq!(step_overview_lines(20, true), 20);
+        assert_eq!(step_overview_lines(10, false), 5);
         assert_eq!(step_overview_lines(5, false), 4);
         assert_eq!(step_overview_lines(4, false), 1);
         assert_eq!(step_overview_lines(1, false), 1);
+        // Old saved values sit between presets and still step sanely.
+        assert_eq!(step_overview_lines(8, true), 10);
+        assert_eq!(step_overview_lines(8, false), 5);
+        assert_eq!(step_overview_lines(12, true), 15);
+        assert_eq!(step_overview_lines(12, false), 10);
+    }
+
+    fn rows(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| (*text).to_owned()).collect()
+    }
+
+    fn cached(texts: &[&str], lines: u16) -> CachedExcerpt {
+        CachedExcerpt {
+            revision: 1,
+            lines,
+            rows: rows(texts),
+            alternate_screen: false,
+        }
+    }
+
+    #[test]
+    fn card_rows_are_padded_to_the_fixed_height() {
+        let short = rows(&["a", "b"]);
+        let shown = (0..5)
+            .map(|row| card_row(&short, 5, row))
+            .collect::<Vec<_>>();
+        assert_eq!(shown, ["a", "b", "", "", ""]);
+        let long = rows(&["1", "2", "3", "4", "5", "6"]);
+        let shown = (0..4)
+            .map(|row| card_row(&long, 4, row))
+            .collect::<Vec<_>>();
+        assert_eq!(shown, ["3", "4", "5", "6"]);
+        assert_eq!(card_row(&[], 5, 0), "");
+    }
+
+    #[test]
+    fn unchanged_text_does_not_replace_the_cache_or_report_a_change() {
+        let mut cache = cached(&["one", "two"], 5);
+        assert!(!cache.refresh(2, 5, rows(&["one", "two"]), false));
+        assert_eq!(cache.revision, 2, "the new revision is still remembered");
+        assert_eq!(cache.rows, rows(&["one", "two"]));
+
+        assert!(cache.refresh(3, 5, rows(&["one", "three"]), false));
+        assert_eq!(cache.rows, rows(&["one", "three"]));
+
+        // Growing the card over a terminal with the same text only widens what is known.
+        assert!(!cache.refresh(4, 10, rows(&["one", "three"]), false));
+        assert_eq!(cache.lines, 10);
+        // Shrinking keeps the visible tail and drops the surplus.
+        let mut cache = cached(&["1", "2", "3", "4", "5"], 5);
+        assert!(!cache.refresh(5, 2, rows(&["4", "5"]), false));
+        assert_eq!((cache.lines, cache.rows.len()), (2, 2));
+        // The screen-mode tag is visible content too.
+        assert!(cache.refresh(6, 2, rows(&["4", "5"]), true));
     }
 
     #[test]
@@ -1838,7 +1975,7 @@ mod tests {
     fn preferences_round_trip_and_clamp_rows() {
         let options = OverviewOptions {
             mode: OverviewMode::Compact,
-            lines: 12,
+            lines: 10,
             scope: OverviewScope::AllSpaces,
             density: OverviewDensity::Normal,
         };
@@ -1851,6 +1988,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(OverviewOptions::from_preferences(Some(&saved)).lines, 20);
+        for old in [8, 12] {
+            let saved = preferences::ClientTerminalOverviewPreferences {
+                lines: Some(old),
+                ..Default::default()
+            };
+            assert_eq!(OverviewOptions::from_preferences(Some(&saved)).lines, old);
+        }
+        assert_eq!(OverviewOptions::from_preferences(None).lines, 5);
         assert_eq!(
             OverviewOptions::from_preferences(None),
             OverviewOptions::default()

@@ -101,8 +101,8 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::OverviewLines => vec![
                 item("1 row", Action::OverviewLines(1)),
                 item("4 rows", Action::OverviewLines(4)),
-                item("8 rows", Action::OverviewLines(8)),
-                item("12 rows", Action::OverviewLines(12)),
+                item("5 rows", Action::OverviewLines(5)),
+                item("10 rows", Action::OverviewLines(10)),
                 item("Custom…", Action::OverviewCustomLines),
             ],
             ClientContextMenuTarget::SpaceGroup {

@@ -188,7 +188,7 @@ fn compact_replaces_the_pane_surface_with_cards_and_keeps_geometry() {
     assert!(rows.iter().all(|row| !row.contains("LIVE")));
     assert!(rows
         .iter()
-        .any(|row| row.contains("Full view") && row.contains("Rows: 4")));
+        .any(|row| row.contains("Full view") && row.contains("Rows: 5")));
     assert!(
         state.hits.panes.is_empty(),
         "summaries are not pane input targets"
@@ -230,7 +230,7 @@ fn polling_is_bounded_batched_and_uses_known_revisions() {
     state.tick_terminal_overview(now, &mut outcome);
     let (request_id, params) = excerpt_request(&outcome);
     assert_eq!(params.pane_ids, ["pane_1", "pane_2", "pane_3"]);
-    assert_eq!(params.lines, 4);
+    assert_eq!(params.lines, 5);
     assert_eq!(params.format, ReadFormat::Ansi);
     assert!(params.known.is_empty());
 
@@ -261,6 +261,101 @@ fn polling_is_bounded_batched_and_uses_known_revisions() {
 }
 
 #[test]
+fn identical_rows_with_a_new_revision_do_not_repaint_and_cards_keep_their_height() {
+    let mut state = compact_state();
+    text(&mut state);
+    poll_and_answer(&mut state);
+    let heights = |state: &ClientShellState| {
+        state
+            .hits
+            .overview_cards
+            .iter()
+            .map(|card| card.rect.height)
+            .collect::<Vec<_>>()
+    };
+    let before = text(&mut state);
+    // Short, one-row and empty excerpts all occupy the same fixed card height.
+    assert_eq!(heights(&state), [6, 6, 6]);
+
+    // Returns the revision the client reported as known for pane_1, and whether it repainted.
+    let answer = |state: &mut ClientShellState, secs: u64, excerpts: Vec<PaneExcerpt>| {
+        let mut outcome = ClientShellInput::default();
+        state.tick_terminal_overview(Instant::now() + Duration::from_secs(secs), &mut outcome);
+        let (request_id, params) = excerpt_request(&outcome);
+        let known = params
+            .known
+            .iter()
+            .find(|known| known.pane_id == "pane_1")
+            .map(|known| known.revision);
+        let (repaint, _) = state.handle_endpoint_result(
+            "boot-1",
+            &request_id,
+            Ok(ResponseResult::PaneExcerpts {
+                excerpts,
+                missing: Vec::new(),
+            }),
+        );
+        (known, repaint)
+    };
+    // The server revision moved but the visible text is the same: nothing to repaint.
+    let same = excerpt(
+        "pane_1",
+        8,
+        &[
+            "$ cargo test",
+            "running 3 tests",
+            "test a ... ok",
+            "test b ... ok",
+        ],
+    );
+    let (known, repaint) = answer(&mut state, 10, vec![same]);
+    assert_eq!(known, Some(7));
+    assert!(!repaint, "same text must not trigger a redraw");
+    assert_eq!(text(&mut state), before);
+
+    // Changed text repaints; the new revision was remembered by the unchanged refresh.
+    let (known, repaint) = answer(&mut state, 20, vec![excerpt("pane_1", 9, &["done"])]);
+    assert_eq!(known, Some(8));
+    assert!(repaint);
+    let rows = text(&mut state);
+    assert!(rows.iter().any(|row| row.contains("done")));
+    assert!(rows.iter().all(|row| !row.contains("running 3 tests")));
+    assert_eq!(heights(&state), [6, 6, 6]);
+}
+
+#[test]
+fn forced_refreshes_stay_under_five_requests_per_second() {
+    let mut state = compact_state();
+    text(&mut state);
+    let now = Instant::now();
+    let mut outcome = ClientShellInput::default();
+    state.tick_terminal_overview(now, &mut outcome);
+    let (request_id, _) = excerpt_request(&outcome);
+    state.handle_endpoint_result(
+        "boot-1",
+        &request_id,
+        Ok(ResponseResult::PaneExcerpts {
+            excerpts: Vec::new(),
+            missing: Vec::new(),
+        }),
+    );
+    // A card without rows (or a row-count change) asks for an immediate refresh.
+    let mut change = ClientShellInput::default();
+    state.set_overview_lines(10, &mut change);
+    let mut early = ClientShellInput::default();
+    state.tick_terminal_overview(now + Duration::from_millis(50), &mut early);
+    assert!(early.actions.is_empty(), "forced refresh waits out 200 ms");
+    let wake = state
+        .terminal_overview
+        .next_deadline()
+        .expect("a held-back refresh schedules a wakeup");
+    assert!(wake <= now + Duration::from_millis(200));
+    let mut late = ClientShellInput::default();
+    state.tick_terminal_overview(now + Duration::from_millis(200), &mut late);
+    excerpt_request(&late);
+}
+
+#[test]
 fn cards_show_exactly_the_configured_rows_and_persist_options() {
     let path =
         std::env::temp_dir().join(format!("herdr-overview-prefs-{}.json", std::process::id()));
@@ -276,7 +371,7 @@ fn cards_show_exactly_the_configured_rows_and_persist_options() {
     assert!(rows.iter().any(|row| row.contains("running 3 tests")));
     assert!(rows.iter().any(|row| row.contains("thinking")));
     let card = state.hits.overview_cards[0].rect;
-    assert_eq!(card.height, 5, "header plus four rows");
+    assert_eq!(card.height, 6, "header plus five rows (the default)");
 
     let mut outcome = ClientShellInput::default();
     state.set_overview_lines(1, &mut outcome);
@@ -488,10 +583,10 @@ fn toolbar_row_menu_offers_presets_and_custom_validation() {
         .iter()
         .map(|item| item.label.to_string())
         .collect::<Vec<_>>();
-    assert_eq!(labels, ["1 row", "4 rows", "8 rows", "12 rows", "Custom…"]);
+    assert_eq!(labels, ["1 row", "4 rows", "5 rows", "10 rows", "Custom…"]);
     let mut outcome = ClientShellInput::default();
-    state.activate_context_menu_item(2, &mut outcome);
-    assert_eq!(state.terminal_overview.options.lines, 8);
+    state.activate_context_menu_item(3, &mut outcome);
+    assert_eq!(state.terminal_overview.options.lines, 10);
 
     let mut outcome = ClientShellInput::default();
     assert_eq!(
@@ -543,7 +638,7 @@ fn compact_drops_pane_bound_gestures_and_settings_expose_view_options() {
     let rows = text(&mut state);
     assert!(rows
         .iter()
-        .any(|row| row.contains("full view · 4 rows · this space · minimal headers")));
+        .any(|row| row.contains("full view · 5 rows · this space · minimal headers")));
     assert!(rows
         .iter()
         .any(|row| row.contains("set rows per terminal…")));
