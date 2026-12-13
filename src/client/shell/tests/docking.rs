@@ -1035,3 +1035,39 @@ fn compact_view_offers_no_docking() {
     ));
     assert!(dock_requests(&outcome).is_empty());
 }
+
+/// Pane output that arrives mid-drag must not be written straight over the preview.
+#[test]
+fn live_pane_output_does_not_paint_over_the_dock_preview() {
+    let (mut state, view) = dock_state();
+    let patch = |base: u64, view: Rect| {
+        let mut updated = bordered_surface(view).panes[0].clone();
+        updated.content_revision = base + 1;
+        crate::protocol::PaneSurfacePatch {
+            boot_id: "boot-1".into(),
+            projection_revision: 1,
+            base_surface_revision: base,
+            surface_revision: base + 1,
+            rows: Vec::new(),
+            panes: vec![updated],
+            cursor: None,
+        }
+    };
+    assert!(matches!(
+        state.apply_pane_surface_patch(patch(1, view)),
+        ClientPaneSurfacePatchOutcome::Applied(Some(_))
+    ));
+
+    start_grip_drag(&mut state, "pane_2");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        view.x + 4,
+        view.y + view.height / 2,
+    )]);
+    state.compose(COLS, ROWS).expect("frame");
+    assert!(state.dock_overlay_visible());
+    assert!(matches!(
+        state.apply_pane_surface_patch(patch(2, view)),
+        ClientPaneSurfacePatchOutcome::Applied(None)
+    ));
+}

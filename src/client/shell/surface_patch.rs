@@ -80,6 +80,12 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.copy_mode")
     } else if state.selection_highlight_clear_deadline.is_some() {
         Some("client_surface_patch.fallback.selection_deadline")
+    } else if state.dock_overlay_visible() {
+        Some("client_surface_patch.fallback.dock_overlay")
+    } else if matches!(state.chrome_drag, Some(ClientChromeDrag::Footer(_))) {
+        Some("client_surface_patch.fallback.footer_preview")
+    } else if state.sidebar_feedback_text().is_some() {
+        Some("client_surface_patch.fallback.sidebar_feedback")
     } else if patch.panes.iter().any(|pane| {
         !state
             .hits
