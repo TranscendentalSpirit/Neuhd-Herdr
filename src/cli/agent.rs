@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
+    AgentStatus, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
     PaneProcessInfoParams, PaneTarget, Request,
 };
 
@@ -50,7 +50,8 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
-        Operation::List => agent_list(),
+        Operation::List(filter) => agent_list(filter),
+        Operation::WaitAny(params) => agent_wait_any(params),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -346,11 +347,60 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
-fn agent_list() -> std::io::Result<i32> {
-    super::print_response(&super::send_request(&Request {
+fn agent_list(filter: bindings::ListFilter) -> std::io::Result<i32> {
+    let mut response = super::send_request(&Request {
         id: "cli:agent:list".into(),
         method: Method::AgentList(EmptyParams::default()),
-    })?)
+    })?;
+    retain_agents_with_status(&mut response, &filter.statuses);
+    super::print_response(&response)
+}
+
+fn retain_agents_with_status(response: &mut serde_json::Value, statuses: &[AgentStatus]) {
+    if statuses.is_empty() {
+        return;
+    }
+    let wanted: Vec<serde_json::Value> = statuses
+        .iter()
+        .filter_map(|status| serde_json::to_value(status).ok())
+        .collect();
+    if let Some(agents) = response
+        .pointer_mut("/result/agents")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        agents.retain(|agent| wanted.contains(&agent["agent_status"]));
+    }
+}
+
+fn agent_wait_any(params: bindings::WaitAny) -> std::io::Result<i32> {
+    let bindings::WaitAny {
+        targets,
+        until,
+        timeout_ms,
+    } = params;
+    let (tx, rx) = std::sync::mpsc::channel();
+    for target in targets.iter().cloned() {
+        let tx = tx.clone();
+        let request = Request {
+            id: "cli:agent:wait-any".into(),
+            method: Method::AgentWait(AgentWaitParams {
+                target,
+                until: until.clone(),
+                timeout_ms,
+            }),
+        };
+        std::thread::spawn(move || {
+            let _ = tx.send(super::send_request(&request));
+        });
+    }
+    drop(tx);
+
+    // First answer wins: a match succeeds, an error (unknown target, timeout)
+    // fails fast instead of leaving the other waits running forever.
+    match rx.recv() {
+        Ok(response) => super::print_response(&response?),
+        Err(_) => Ok(1),
+    }
 }
 
 fn agent_get(params: AgentTarget) -> std::io::Result<i32> {

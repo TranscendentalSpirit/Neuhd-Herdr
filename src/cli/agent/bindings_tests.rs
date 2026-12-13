@@ -212,3 +212,62 @@ fn agent_projection_clap_relations_and_help_before_transport() {
         );
     }
 }
+
+#[test]
+fn agent_list_status_filter_parses_and_filters_client_side() {
+    use crate::api::schema::AgentStatus;
+    let Operation::List(filter) =
+        parse(&["list", "--status", "blocked", "--status", "idle"]).unwrap()
+    else {
+        panic!("expected list");
+    };
+    assert_eq!(
+        filter.statuses,
+        vec![AgentStatus::Blocked, AgentStatus::Idle]
+    );
+    let Operation::List(empty) = parse(&["list"]).unwrap() else {
+        panic!("expected list");
+    };
+    assert!(empty.statuses.is_empty());
+    assert!(parse(&["list", "--status", "sleeping"]).is_err());
+
+    let mut response = serde_json::json!({"result": {"agents": [
+        {"pane_id": "p1", "agent_status": "idle"},
+        {"pane_id": "p2", "agent_status": "working"},
+        {"pane_id": "p3", "agent_status": "blocked"},
+    ]}});
+    super::retain_agents_with_status(&mut response, &filter.statuses);
+    let kept: Vec<_> = response["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["pane_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["p1", "p3"]);
+
+    let mut untouched = response.clone();
+    super::retain_agents_with_status(&mut untouched, &[]);
+    assert_eq!(untouched, response);
+}
+
+#[test]
+fn agent_wait_any_parses_targets_and_wait_options() {
+    use crate::api::schema::AgentStatus;
+    let Operation::WaitAny(params) = parse(&[
+        "wait-any",
+        "a",
+        "b",
+        "c",
+        "--until",
+        "idle",
+        "--timeout",
+        "500",
+    ])
+    .unwrap() else {
+        panic!("expected wait-any");
+    };
+    assert_eq!(params.targets, ["a", "b", "c"]);
+    assert_eq!(params.until, vec![AgentStatus::Idle]);
+    assert_eq!(params.timeout_ms, Some(500));
+    assert!(parse(&["wait-any"]).is_err());
+}

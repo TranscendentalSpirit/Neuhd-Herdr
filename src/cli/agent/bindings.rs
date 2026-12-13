@@ -224,8 +224,39 @@ cli_projection! {
     }
 }
 
+/// CLI-side filter for `agent list`; `agent.list` itself takes no params.
+pub(crate) struct ListFilter {
+    pub(crate) statuses: Vec<AgentStatus>,
+}
+
+cli_projection! {
+    ListProjection for ListFilter {
+        statuses => Field::new(Vec::new()).input(Input::<Vec<AgentStatus>>::value("status", "STATUS", |slot, value| {
+            slot.push(parse_choice(STATUSES, "agent status", value)?); Ok(())
+        }).configure(|arg| choices(arg, STATUSES)).help("Only list agents in this state; repeat for more than one")),
+    }
+}
+
+/// `agent wait-any`: one public `agent.wait` per target, first match wins.
+pub(crate) struct WaitAny {
+    pub(crate) targets: Vec<String>,
+    pub(crate) until: Vec<AgentStatus>,
+    pub(crate) timeout_ms: Option<u64>,
+}
+
+cli_projection! {
+    WaitAnyProjection for WaitAny {
+        targets => Field::new(Vec::new()).input(Input::<Vec<String>>::positional("target", 0, |slot, value| {
+            slot.push(value.to_owned()); Ok(())
+        }).value_name("TARGET").configure(|arg| arg.num_args(1..).required(true).allow_hyphen_values(false))),
+        until => Field::new(Vec::new()).input(until().help("State to match; repeat for more than one state")),
+        timeout_ms => Field::new(None).input(timeout().help("Fail after this many milliseconds")),
+    }
+}
+
 pub(crate) enum Operation {
-    List,
+    List(ListFilter),
+    WaitAny(WaitAny),
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -246,7 +277,7 @@ pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
-        .subcommand(leaf("list", Vec::new(), "List agents"))
+        .subcommand(leaf("list", ListProjection::arguments(), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
@@ -259,6 +290,9 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
             .override_usage("herdr agent wait <TARGET> [OPTIONS]")
             .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely."))
+        .subcommand(leaf("wait-any", WaitAnyProjection::arguments(), "Wait until any of several agents reaches one of the requested states")
+            .override_usage("herdr agent wait-any <TARGET>... [OPTIONS]")
+            .after_help("Prints the agent.wait result of the first target that matches. Same --until defaults as wait. Fails if any target cannot be waited on."))
         .subcommand(leaf("prompt", AgentPromptProjection::arguments(), "Submit a prompt to an agent")
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
             .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")
@@ -277,7 +311,8 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
-        "list" => Operation::List,
+        "list" => Operation::List(ListProjection::from_matches(matches)?),
+        "wait-any" => Operation::WaitAny(WaitAnyProjection::from_matches(matches)?),
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {
