@@ -29,18 +29,28 @@ pub(super) const QUOTA_STALE_AFTER_SECS: i64 = 10 * 60;
 /// The file is tiny; anything bigger is not ours and is only read up to this many bytes.
 const QUOTA_MAX_BYTES: u64 = 64 * 1024;
 
-/// Default location: `$XDG_CACHE_HOME/herdr/quota.json`, else `~/.cache/herdr/quota.json`.
+/// Location: `$HERDR_QUOTA_FILE`, else `~/.cache/herdr/quota.json`.
+///
+/// `XDG_CACHE_HOME` is deliberately ignored: herdr sessions set it per instance, so the
+/// writer (a Claude Code status line inside some pane) and this reader would disagree.
 pub(super) fn default_quota_path() -> Option<PathBuf> {
+    quota_path_from(
+        std::env::var_os("HERDR_QUOTA_FILE"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+    )
+}
+
+fn quota_path_from(
+    override_file: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let absolute = |value: Option<std::ffi::OsString>| {
         value
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && !path.as_os_str().is_empty())
     };
-    let base = absolute(std::env::var_os("XDG_CACHE_HOME")).or_else(|| {
-        absolute(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")))
-            .map(|home| home.join(".cache"))
-    })?;
-    Some(base.join("herdr").join("quota.json"))
+    absolute(override_file)
+        .or_else(|| absolute(home).map(|home| home.join(".cache").join("herdr").join("quota.json")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -391,6 +401,23 @@ mod tests {
 
     // 2025-11-24 (a Monday) 12:00:00 UTC.
     const NOON: i64 = 1_763_985_600;
+
+    #[test]
+    fn quota_path_is_the_override_or_home_cache_never_xdg() {
+        assert_eq!(
+            quota_path_from(Some("/tmp/q.json".into()), Some("/home/u".into())),
+            Some(PathBuf::from("/tmp/q.json"))
+        );
+        assert_eq!(
+            quota_path_from(None, Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.cache/herdr/quota.json"))
+        );
+        assert_eq!(
+            quota_path_from(Some("relative.json".into()), Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.cache/herdr/quota.json"))
+        );
+        assert_eq!(quota_path_from(None, None), None);
+    }
 
     #[test]
     fn parses_a_full_file() {
