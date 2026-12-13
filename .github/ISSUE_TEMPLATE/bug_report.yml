@@ -1,0 +1,26 @@
+name: Bug report
+description: Something in this fork does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations: { required: true }
+  - type: input
+    id: env
+    attributes:
+      label: Commit, operating system, and terminal
+      placeholder: "865f978, Ubuntu 24.04, Ghostty"
+    validations: { required: true }
+  - type: dropdown
+    id: upstream
+    attributes:
+      label: Does it also happen in the official herdr?
+      options: ["Not checked", "No, only in this fork", "Yes"]
+    validations: { required: true }

@@ -1,5 +1,10 @@
 # herdr
 
+> **This is Neuhd-Herdr, an unofficial fork.** Coding rules below apply as written. Upstream's maintainer,
+> release, preview, website, and issue/PR rules describe `herdrdev/herdr` and do not apply here: that
+> automation was removed, and this fork follows its own `CONTRIBUTING.md`. Never open issues, PRs, or pushes
+> against `herdrdev/herdr` from this repository. Work on `main`; `upstream` is a read-only remote.
+
 Terminal based agent runtime for coding agents.
 
 ## Scope and Audience
