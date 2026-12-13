@@ -372,6 +372,8 @@ pub(super) struct GroupDrag {
     pub(super) group_id: String,
     /// Insertion index among the endpoint's groups, and the indicator row.
     pub(super) target: Option<(usize, u16)>,
+    /// The section whose header is under the pointer; releasing moves the group into it.
+    pub(super) into: Option<String>,
 }
 
 #[derive(Default)]
@@ -441,6 +443,7 @@ impl SpaceGroupsState {
     pub(super) fn reorder_indicator_row(&self) -> Option<u16> {
         self.drag
             .as_ref()
+            .filter(|drag| drag.into.is_none())
             .and_then(|drag| drag.target)
             .map(|(_, row)| row)
     }
@@ -461,6 +464,8 @@ pub(super) struct SpaceGroupPresentation<'a> {
     /// Collapsed groups a space drag has opened; they belong to the active endpoint.
     pub(super) peeked: &'a [String],
     drop_into: Option<&'a str>,
+    /// The section a dragged group would move into.
+    group_into: Option<(&'a ClientEndpointId, &'a str)>,
     dragged: Option<(&'a ClientEndpointId, &'a str)>,
     nested_indicator: bool,
 }
@@ -488,6 +493,10 @@ pub(super) fn presentation<'a>(
             Some(SpaceGroupDrop::Into { group_id }) => Some(group_id.as_str()),
             _ => None,
         },
+        group_into: state
+            .drag
+            .as_ref()
+            .and_then(|drag| Some((&drag.endpoint_id, drag.into.as_deref()?))),
         dragged: state
             .drag
             .as_ref()
@@ -508,7 +517,8 @@ impl<'a> SpaceGroupPresentation<'a> {
         dim: bool,
     ) -> GroupHeaderLook {
         GroupHeaderLook {
-            drop_into: endpoint_id == self.active_endpoint_id && self.drop_into == Some(group_id),
+            drop_into: (endpoint_id == self.active_endpoint_id && self.drop_into == Some(group_id))
+                || self.group_into == Some((endpoint_id, group_id)),
             dragged: self
                 .dragged
                 .is_some_and(|(endpoint, id)| endpoint == endpoint_id && id == group_id),
@@ -1929,12 +1939,13 @@ impl ClientShellState {
                         self.space_groups.press = Some(press);
                         return true;
                     }
-                    let target =
-                        self.space_group_reorder_target(&press.endpoint_id, &press.group_id, point);
+                    let (target, into) =
+                        self.space_group_drag_target(&press.endpoint_id, &press.group_id, point);
                     self.space_groups.drag = Some(GroupDrag {
                         endpoint_id: press.endpoint_id,
                         group_id: press.group_id,
                         target,
+                        into,
                     });
                     outcome.repaint = true;
                     return true;
@@ -1947,10 +1958,11 @@ impl ClientShellState {
                 else {
                     return false;
                 };
-                let target = self.space_group_reorder_target(&endpoint_id, &group_id, point);
+                let (target, into) = self.space_group_drag_target(&endpoint_id, &group_id, point);
                 if let Some(drag) = self.space_groups.drag.as_mut() {
-                    if drag.target != target {
+                    if drag.target != target || drag.into != into {
                         drag.target = target;
+                        drag.into = into;
                         outcome.repaint = true;
                     }
                 }
@@ -1991,6 +2003,38 @@ impl ClientShellState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The insertion target for a dragged header, and the section it would move into. Like a
+    /// space, a plain group dropped on the header of a section it is not in joins that section.
+    fn space_group_drag_target(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        group_id: &str,
+        point: (u16, u16),
+    ) -> (Option<(usize, u16)>, Option<String>) {
+        let groups = self.space_groups_for(endpoint_id);
+        let into = self
+            .space_group_hit_at(point)
+            .filter(|hit| &hit.endpoint_id == endpoint_id)
+            .and_then(|hit| {
+                let section = groups
+                    .iter()
+                    .position(|group| group.id == hit.group_id && group.is_section())?;
+                let from = groups.iter().position(|group| group.id == group_id)?;
+                if groups[from].is_section() || section_of(groups, from) == Some(section) {
+                    return None;
+                }
+                let end = section_span(groups, section).end;
+                Some(((end, hit.rect.y), hit.group_id.clone()))
+            });
+        match into {
+            Some((target, section_id)) => (Some(target), Some(section_id)),
+            None => (
+                self.space_group_reorder_target(endpoint_id, group_id, point),
+                None,
+            ),
         }
     }
 

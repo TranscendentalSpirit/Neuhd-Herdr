@@ -1050,6 +1050,39 @@ fn dragging_a_section_moves_it_with_its_groups() {
 }
 
 #[test]
+fn a_group_dropped_on_a_section_header_moves_into_the_section() {
+    for collapsed in [false, true] {
+        let mut pool = section("s1", "Pool", &["ws_4"]);
+        pool.collapsed = collapsed;
+        let mut state = grouped_state(vec![
+            group("g0", "Backend", &["ws_1"]),
+            pool,
+            group("g1", "Frontend", &["ws_3"]),
+            section("s2", "Later", &[]),
+        ]);
+        let backend = header(&state, "g0");
+        let pool = header(&state, "s1");
+        state.handle_raw_events(vec![mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            backend.x + 4,
+            backend.y,
+        )]);
+        state.handle_raw_events(vec![mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            pool.x + 4,
+            pool.y,
+        )]);
+        let frame = state.compose(COLS, ROWS).expect("drag frame");
+        assert!(frame_rows(&frame)[pool.y as usize].contains("move into"));
+        assert_eq!(state.space_groups.reorder_indicator_row(), None);
+
+        let outcome = release(&mut state, (pool.x + 4, pool.y));
+        assert_eq!(server_requests(&outcome), 0);
+        assert_eq!(ids(&state), ["s1", "g1", "g0", "s2"], "folded: {collapsed}");
+    }
+}
+
+#[test]
 fn right_click_menus_create_sections_groups_and_spaces_first() {
     let mut state = grouped_state(vec![group("g1", "Backend", &["ws_1"])]);
     let mut requests = 0;
