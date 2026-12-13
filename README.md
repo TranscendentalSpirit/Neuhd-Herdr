@@ -1,85 +1,146 @@
-# herdr
+# Neuhd-Herdr
 
+An unofficial fork of [herdr](https://github.com/herdrdev/herdr), the terminal runtime for coding agents, with a calmer sidebar and more control over many agents at once.
 
-<p align="center">
-  <img src="assets/logo.png" alt="herdr" width="100" />
-</p>
+![Neuhd-Herdr with sections, groups, split panes, and the quota footer](assets/fork/hero.png)
 
-<p align="center">
-  <a href="https://herdr.dev">herdr.dev</a> · <a href="#install">install</a> · <a href="https://herdr.dev/docs/quick-start/">quick start</a> · <a href="https://herdr.dev/docs/">docs</a>
-</p>
+- **Based on** herdr 0.9.5 plus later upstream work, at commit [`ee5bfb50`](https://github.com/herdrdev/herdr/commit/ee5bfb5041bb3e4a49d591c72308aae3c81ecdde). The full upstream history is kept.
+- **Not affiliated** with the herdr project. Please report fork bugs here, not upstream.
+- **Changes** are listed in [FORK_CHANGES.md](FORK_CHANGES.md).
 
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a>
-</p>
+> [!WARNING]
+> Do not run `herdr update` on this build. It downloads the official release and replaces this binary. See [Turn off update checks](#turn-off-update-checks).
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-666666?labelColor=333333" alt="Apache 2.0 license" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases"><img src="https://img.shields.io/github/downloads/herdrdev/herdr/total?labelColor=333333&color=666666" alt="total GitHub release downloads" /></a>
-  <a href="https://github.com/herdrdev/herdr/stargazers"><img src="https://img.shields.io/github/stars/herdrdev/herdr?labelColor=333333&color=666666&logo=github" alt="GitHub stars" /></a>
-  <a href="https://github.com/herdrdev/herdr/releases/latest"><img src="https://img.shields.io/github/v/release/herdrdev/herdr?label=release&labelColor=333333&color=666666" alt="latest stable release" /></a>
-  <a href="https://formulae.brew.sh/formula/herdr"><img src="https://img.shields.io/homebrew/v/herdr?label=homebrew&labelColor=333333&color=666666" alt="Homebrew version" /></a>
-  <a href="https://x.com/herdrdev"><img src="https://img.shields.io/badge/follow-%40herdrdev-000000?logo=x&logoColor=white" alt="follow @herdrdev on X" /></a>
-</p>
+## What the fork adds
 
----
+### Sections
 
-https://github.com/user-attachments/assets/043ec09f-4bdd-41d5-aee0-8fda6b83e267
+A section is a foldable master group. Put spaces or whole groups in it by dragging them onto its header.
 
-**the runtime your coding agents live on.**
+| Drag to move in | Fold to one line |
+| --- | --- |
+| ![Dragging a space onto the Pool section](assets/fork/drag-into-section.png) | ![Two folded sections showing agent status and counts](assets/fork/sections-folded.png) |
 
-- **detach without stopping work** — herdr keeps terminals running in a background server when you close the client or lose your SSH connection. after a server or machine restart, herdr restores the saved layout and can resume supported agent sessions; the original processes do not survive. [session state →](https://herdr.dev/docs/session-state/)
-- **several machines, one window** — keep local work and saved ssh machines together, with a combined agent list and independent reconnects. [remote machines →](https://herdr.dev/docs/connecting-machines/)
-- **never hunt for the stuck one** — every pane is marked working, blocked, or idle. when an agent stops and needs an answer, herdr says so.
-- **agent-native** — agents drive herdr through the cli and socket api: they can spawn panes, prompt each other, and wait until another agent is genuinely blocked. [agent skill →](https://herdr.dev/docs/agent-skill/)
-- **runs what you already run** — claude code, codex, cursor, opencode, grok and the rest. herdr doesn't wrap or replace them; it owns their terminals. building an agent? [add herdr support →](https://herdr.dev/docs/add-herdr-support/)
-- **keyboard and mouse, both first-class** — tmux-style prefix keys *and* click, drag, split. pick per moment, not per tool.
-- **plugins** — extend panes and workflows. [browse the marketplace →](https://herdr.dev/plugins/)
-- **one rust binary, no electron** — runs in whatever terminal you already use.
+- Create one: right-click the empty part of the space list, then **New section…**
+- Fold it: click the header. A folded section still shows its most urgent agent status and its count.
+- Add to it: right-click the header. **New space here** is the first option.
+- Removing a section keeps its groups and spaces.
+- The agents list shows the section names as dividers.
 
----
+![Right-click menu of a section](assets/fork/section-menu.png)
 
-## install
+### Compact overview
+
+Click **Compact** to see every terminal as a small live card. Each card keeps a fixed height of 1, 4, 5, or 10 lines, so busy agents do not make the screen jump. Press Enter or double-click a card to open it.
+
+![Compact view with live cards from several spaces](assets/fork/overview.png)
+
+### Visual docking
+
+Drag the `⠿` grip of a pane, or a whole tab, to any side of another pane. You see the exact result before you release. Esc cancels, and terminals keep running.
+
+![Docking preview while dragging a pane](assets/fork/docking.png)
+
+### Quieter layout
+
+| Agents hidden (`prefix+a`) | Grouped pane menu |
+| --- | --- |
+| ![Sidebar with the agents list hidden](assets/fork/agents-hidden.png) | ![Pane menu split into Layout, Move, and Pane](assets/fork/pane-menu.png) |
+
+- Fold or hide the agents list. A hint appears if a hidden agent needs you.
+- Choose comfy or compact sidebar spacing in settings.
+- Spaces take one line each. To show git details again, set `rows = [["state_icon", "workspace"], ["branch", "git_status"]]` under `[ui.sidebar.spaces]`.
+- Drag the sidebar edge to resize it. Double-click to reset.
+- Hide pane menu entries you never use in **Settings → pane menu**.
+
+### Footer with Claude quota
+
+The bottom bar shows your Claude 5-hour and weekly usage. Fold or unfold it with `prefix+f`, or drag its top edge.
+
+It needs `jq` and one setup step in Claude Code:
 
 ```bash
-curl -fsSL https://herdr.dev/install.sh | sh
+cp contrib/herdr-quota.sh ~/.claude/herdr-quota.sh
+chmod +x ~/.claude/herdr-quota.sh
 ```
 
-or `brew install herdr` · `mise use -g herdr` · windows: `powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"` · [endpoint-protected Windows](https://herdr.dev/docs/windows-beta/) · [binaries](https://github.com/herdrdev/herdr/releases)
+Then add this to `~/.claude/settings.json`:
 
-then start it where the work lives:
+```json
+{ "statusLine": { "type": "command", "command": "~/.claude/herdr-quota.sh" } }
+```
+
+Already have a status line script? Pipe the same JSON into `herdr-quota.sh` from inside it. The data stays in `~/.cache/herdr/quota.json` on your machine.
+
+### Commands for many agents
 
 ```bash
+herdr agent list --status blocked                  # only agents that need you
+herdr agent wait-any w1:p1 w2:p1 --until idle      # return when the first one is done
+herdr agent prompt-many "run the tests" --status idle --dry-run
+herdr agent view set my-view --status blocked      # filter the agents list for every client
+herdr agent view clear --source my-view
+herdr pane excerpts w1:p1 w1:p2 --lines 10         # read the tail of several panes
+```
+
+Drop `--dry-run` to send the prompt.
+
+### Steadier server
+
+- One stalled client can no longer grow the server's memory without limit (64 MiB queue cap).
+- A crash in agent detection is written to the log.
+
+## Install from source
+
+You need Rust (the version is pinned in `rust-toolchain.toml`) and [Zig 0.16.0](https://ziglang.org/download/) on your `PATH` or in `$ZIG`. [`just`](https://github.com/casey/just) is optional.
+
+```bash
+cargo build --locked --profile ship
+install -Dm755 target/ship/herdr ~/.local/bin/herdr
 herdr
 ```
 
-run your agents, split panes, walk away. `ctrl+b q` detaches, `herdr` reattaches. [quick start →](https://herdr.dev/docs/quick-start/)
+This fork is built and tested on Linux x86_64. macOS and Windows code comes from upstream and has not been tested here.
 
-## docs
-
-everything lives at [herdr.dev/docs](https://herdr.dev/docs/): [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
-
-## thanks
-
-every past sponsor and backer is listed in [SPONSORS.md](./SPONSORS.md) — thank you 🐑
-
-enterprise / partnership: hey@herdr.dev
-
-## agent instructions
-
-if you are an ai agent helping with this repository, read [`AGENTS.md`](./AGENTS.md) before making changes and read [`CONTRIBUTING.md`](./CONTRIBUTING.md) before opening issues or PRs.
-
-## development
+To try it next to an official herdr, use a debug build. It keeps its own server, config, and sessions under `herdr-dev`:
 
 ```bash
-git clone https://github.com/herdrdev/herdr
-cd herdr
-cargo build --release
-
-just test        # unit tests
-just check       # formatting, tests, and maintenance checks
+just dev
 ```
 
-## license
+A `ship` build uses the same config and sessions as an official herdr.
 
-Herdr is licensed under the [Apache License 2.0](LICENSE).
+### Turn off update checks
+
+Add this to `~/.config/herdr/config.toml`:
+
+```toml
+[update]
+version_check = false
+```
+
+This only stops the update notices. `herdr update` still installs the official build.
+
+## Development
+
+```bash
+cargo install cargo-nextest just   # once
+just t sections                    # run matching tests
+just gate                          # lint and all tests
+```
+
+Pull in newer upstream work:
+
+```bash
+git remote add upstream https://github.com/herdrdev/herdr.git   # once per clone
+git fetch --no-tags upstream
+git merge upstream/master
+```
+
+General herdr usage is covered by the [official docs](https://herdr.dev/docs/).
+
+## License
+
+[Apache License 2.0](LICENSE), same as herdr. Copyright for the original work stays with the herdr authors. See [NOTICE](NOTICE).
+
+The screenshots are rendered from the real interface with made-up demo projects.
