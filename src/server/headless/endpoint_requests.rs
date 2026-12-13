@@ -75,6 +75,22 @@ impl HeadlessServer {
             self.send_to_client(client_id, message);
             return false;
         }
+        if matches!(request.method, api::schema::Method::PaneExcerpts(_)) {
+            // Compact polls excerpts on a timer. Answering inline keeps a background read from
+            // claiming the foreground, retargeting the default tab, running focus bookkeeping,
+            // snapshotting every pane, or holding the command lease a user command needs.
+            let request = *request;
+            let api::schema::Method::PaneExcerpts(params) = request.method else {
+                return false;
+            };
+            let response = self.app.handle_pane_excerpts(request_id.clone(), params);
+            for message in
+                crate::server::client_commands::response_messages(&boot_id, &request_id, &response)
+            {
+                self.send_to_client(client_id, message);
+            }
+            return false;
+        }
 
         let api_request_id = format!(
             "endpoint:{}:{client_id}:{request_id}",

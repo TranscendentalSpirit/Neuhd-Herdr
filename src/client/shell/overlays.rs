@@ -162,6 +162,44 @@ pub(crate) fn render_global_menu(
     })
 }
 
+/// One drawn row of a context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContextMenuRow {
+    /// A section label (or a bare separator when `None`). Never selectable.
+    Heading(Option<&'static str>),
+    /// The item at this index of `ClientContextMenuOverlay::items()`.
+    Item(usize),
+}
+
+/// Rows to draw for `items` within `max_rows` inner rows. Section labels are dropped first
+/// when space is short; if the items alone still do not fit, a window that keeps the
+/// highlighted item visible is shown. Item indices always refer to `items`, so hidden labels
+/// or scrolled rows never shift which action runs.
+pub(crate) fn context_menu_rows(
+    items: &[ClientContextMenuItem],
+    highlighted: usize,
+    max_rows: usize,
+) -> Vec<ContextMenuRow> {
+    let mut grouped = Vec::with_capacity(items.len() + 4);
+    let mut previous = None;
+    for (index, item) in items.iter().enumerate() {
+        if let Some(group) = item.group.filter(|group| Some(*group) != previous) {
+            grouped.push(ContextMenuRow::Heading(group.menu_heading()));
+        }
+        previous = item.group;
+        grouped.push(ContextMenuRow::Item(index));
+    }
+    if grouped.len() <= max_rows {
+        return grouped;
+    }
+    let visible = max_rows.min(items.len());
+    let start = highlighted
+        .min(items.len().saturating_sub(1))
+        .saturating_add(1)
+        .saturating_sub(visible);
+    (start..start + visible).map(ContextMenuRow::Item).collect()
+}
+
 pub(crate) fn render_context_menu(
     buffer: &mut Buffer,
     menu: &ClientContextMenuOverlay,
@@ -171,14 +209,19 @@ pub(crate) fn render_context_menu(
     let screen = buffer.area;
     let max_item_width = items
         .iter()
-        .map(|item| display_width(item.label))
+        .map(|item| display_width(&item.label))
         .max()
         .unwrap_or(0);
     let width = max_item_width
         .saturating_add(4)
         .max(14)
         .min(screen.width.max(1));
-    let height = (items.len() as u16)
+    let rows_to_draw = context_menu_rows(
+        &items,
+        menu.highlighted,
+        usize::from(screen.height.saturating_sub(2)),
+    );
+    let height = (rows_to_draw.len() as u16)
         .saturating_add(2)
         .min(screen.height.max(1));
     let x = menu
@@ -192,12 +235,32 @@ pub(crate) fn render_context_menu(
     let rect = Rect::new(x, y, width, height);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut rows = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let row_y = inner.y.saturating_add(index as u16);
+    for (offset, drawn) in rows_to_draw.iter().enumerate() {
+        let row_y = inner.y.saturating_add(offset as u16);
         if row_y >= inner.bottom() {
             break;
         }
         let row = Rect::new(inner.x, row_y, inner.width, 1);
+        let index = match *drawn {
+            ContextMenuRow::Heading(label) => {
+                // Section rows are drawn only; they get no hit rect.
+                let style = Style::default().fg(palette.overlay0).bg(palette.panel_bg);
+                let text = match label {
+                    Some(label) => {
+                        let label = format!("{label} ");
+                        let fill = usize::from(row.width.saturating_sub(display_width(&label)));
+                        format!("{label}{}", "─".repeat(fill))
+                    }
+                    None => "─".repeat(usize::from(row.width)),
+                };
+                put_text(buffer, row.x, row.y, row.width, &text, style);
+                continue;
+            }
+            ContextMenuRow::Item(index) => index,
+        };
+        let Some(item) = items.get(index) else {
+            continue;
+        };
         let highlighted = index == menu.highlighted;
         let style = if highlighted {
             Style::default()
@@ -208,7 +271,7 @@ pub(crate) fn render_context_menu(
             Style::default().fg(palette.text).bg(palette.panel_bg)
         };
         buffer.set_style(row, style);
-        put_text(buffer, row.x, row.y, row.width, item.label, style);
+        put_text(buffer, row.x, row.y, row.width, &item.label, style);
         rows.push((row, index));
     }
     Some(OverlayRender {
@@ -659,6 +722,16 @@ fn render_rename_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
+    if let Some(hint) = v.target.input_hint() {
+        put_text(
+            b,
+            i.x,
+            i.y + 1,
+            i.width,
+            &hint,
+            Style::default().fg(p.overlay1).bg(p.panel_bg),
+        );
+    }
     let input = Rect::new(i.x, i.y + 2, i.width, 1);
     b.set_style(input, Style::default().fg(p.text).bg(p.surface0));
     let cursor = text_editor::render(

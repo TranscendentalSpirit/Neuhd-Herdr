@@ -5,36 +5,6 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
-    fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
-        let (min, max) = crate::config::validated_sidebar_bounds(
-            self.config.sidebar_min_width,
-            self.config.sidebar_max_width,
-        )
-        .unwrap_or((18, 36));
-        let width = column.saturating_add(1).clamp(min, max);
-        if self.sidebar_width != width {
-            self.sidebar_width = width;
-            self.sidebar_width_manual = true;
-            self.invalidate_pane_surface();
-            outcome.repaint = true;
-            outcome.resize = true;
-        }
-    }
-
-    fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
-        let divider = self.hits.sidebar_divider;
-        if divider.height == 0 {
-            return;
-        }
-        let ratio = row.saturating_sub(divider.y) as f32 / divider.height as f32;
-        let ratio = ratio.clamp(0.1, 0.9);
-        if (self.sidebar_section_split - ratio).abs() > f32::EPSILON {
-            self.sidebar_section_split = ratio;
-            self.sidebar_section_split_manual = true;
-            outcome.repaint = true;
-        }
-    }
-
     fn pane_scrollbar_offset(
         hit: &PaneHit,
         row: u16,
@@ -450,7 +420,7 @@ impl ClientShellState {
         ((pointer + grab_offset - origin) as f32 / f32::from(length.max(1))).clamp(0.1, 0.9)
     }
 
-    fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
+    pub(super) fn tab_drop_index_at(&self, point: (u16, u16)) -> Option<usize> {
         let snapshot = self.snapshot.as_deref()?;
         let workspace_id = snapshot.focused_workspace_id.as_deref()?;
         let tabs = snapshot
@@ -584,7 +554,25 @@ impl ClientShellState {
             .map(|(_, target)| target)
     }
 
-    fn workspace_move_method(
+    /// A dragged space's insertion target. With named groups the drop also says what happens
+    /// to group membership; without them this is the plain reorder target.
+    fn workspace_drop_at(
+        &self,
+        point: (u16, u16),
+    ) -> (
+        Option<(Option<String>, u16)>,
+        Option<super::space_groups::SpaceGroupDrop>,
+    ) {
+        if self.space_groups_for(&self.active_endpoint_id).is_empty() {
+            return (self.workspace_drop_target_at(point), None);
+        }
+        match self.space_group_drop_at(point) {
+            Some((drop, row)) => (row.map(|row| (None, row)), Some(drop)),
+            None => (None, None),
+        }
+    }
+
+    pub(super) fn workspace_move_method(
         &self,
         source_workspace_id: &str,
         before_workspace_id: Option<&str>,
@@ -681,8 +669,19 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if self.overlay.is_none()
+            && self
+                .isolated_pane_rect()
+                .is_some_and(|rect| !super::contains(rect, point))
+        {
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                self.isolated_pane = None;
+                outcome.repaint = true;
+            }
+            return;
+        }
+        self.update_link_hover(mouse, outcome);
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()
@@ -1020,14 +1019,28 @@ impl ClientShellState {
         if self.handle_mobile_mouse(mouse, outcome) {
             return;
         }
+        if self.handle_dock_mouse(mouse, outcome) {
+            return;
+        }
+        if self.handle_space_group_drag(mouse, outcome) {
+            return;
+        }
+        if mouse.kind == MouseEventKind::Moved && self.overlay.is_none() {
+            outcome.repaint |= self.update_sidebar_grip_hover(point);
+        }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             match self.chrome_drag.as_ref() {
-                Some(ClientChromeDrag::SidebarWidth) => {
-                    self.set_sidebar_width_from_column(mouse.column, outcome);
+                Some(ClientChromeDrag::SidebarWidth(_)) => {
+                    self.drag_sidebar_width(
+                        mouse.column,
+                        mouse.row,
+                        std::time::Instant::now(),
+                        outcome,
+                    );
                     return;
                 }
-                Some(ClientChromeDrag::SidebarSection) => {
-                    self.set_sidebar_section_from_row(mouse.row, outcome);
+                Some(ClientChromeDrag::SidebarSection(_)) => {
+                    self.drag_sidebar_section(mouse.column, mouse.row, outcome);
                     return;
                 }
                 Some(ClientChromeDrag::WorkspaceScrollbar { grab_row_offset }) => {
@@ -1194,6 +1207,15 @@ impl ClientShellState {
                 }
                 Some(ClientChromeDrag::Tab { .. }) => {
                     let insert_index = self.tab_drop_index_at(point);
+                    // Leaving the tab row for the panes or the sidebar turns reordering into
+                    // docking; coming back over the row reorders again.
+                    if insert_index.is_none() && self.tab_drag_can_dock(point) {
+                        if let Some(ClientChromeDrag::Tab { tab_id, .. }) = self.chrome_drag.take()
+                        {
+                            self.begin_tab_strip_dock(tab_id, point, outcome);
+                        }
+                        return;
+                    }
                     if let Some(ClientChromeDrag::Tab {
                         insert_index: current,
                         ..
@@ -1205,12 +1227,16 @@ impl ClientShellState {
                     return;
                 }
                 Some(ClientChromeDrag::Workspace { .. }) => {
-                    let target = self.workspace_drop_target_at(point);
+                    let (target, group) = self.workspace_drop_at(point);
+                    self.note_space_drag_hover(group.as_ref(), std::time::Instant::now());
                     if let Some(ClientChromeDrag::Workspace {
-                        target: current, ..
+                        target: current,
+                        group: current_group,
+                        ..
                     }) = self.chrome_drag.as_mut()
                     {
                         *current = target;
+                        *current_group = group;
                     }
                     outcome.repaint = true;
                     return;
@@ -1226,10 +1252,13 @@ impl ClientShellState {
                     let source_workspace_id = press.workspace_id.clone();
                     let draggable = self.endpoint_workspace_is_draggable(press);
                     if draggable {
-                        if let Some(target) = self.workspace_drop_target_at(point) {
+                        let (target, group) = self.workspace_drop_at(point);
+                        if target.is_some() || group.is_some() {
+                            self.note_space_drag_hover(group.as_ref(), std::time::Instant::now());
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
                                 source_workspace_id,
-                                target: Some(target),
+                                target,
+                                group,
                             });
                             outcome.repaint = true;
                         }
@@ -1250,6 +1279,10 @@ impl ClientShellState {
                             insert_index: Some(insert_index),
                         });
                         outcome.repaint = true;
+                    } else if self.tab_drag_can_dock(point) {
+                        let tab_id = press.tab_id.clone();
+                        self.tab_press = None;
+                        self.begin_tab_strip_dock(tab_id, point, outcome);
                     }
                 }
                 return;
@@ -1296,8 +1329,11 @@ impl ClientShellState {
                     ClientChromeDrag::Workspace {
                         source_workspace_id,
                         target,
+                        group,
                     } => {
-                        if let Some((before_workspace_id, _)) = target {
+                        if let Some(group) = group {
+                            self.drop_space_on_groups(&source_workspace_id, group, outcome);
+                        } else if let Some((before_workspace_id, _)) = target {
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),
@@ -1305,6 +1341,7 @@ impl ClientShellState {
                                 self.push_endpoint_method(method, outcome);
                             }
                         }
+                        self.end_space_drag_peek();
                         outcome.repaint = true;
                     }
                     ClientChromeDrag::PaneScrollbar {
@@ -1357,8 +1394,17 @@ impl ClientShellState {
                             );
                         }
                     }
-                    ClientChromeDrag::SidebarWidth | ClientChromeDrag::SidebarSection => {
-                        self.persist_chrome_preferences(outcome);
+                    ClientChromeDrag::SidebarWidth(drag) => {
+                        self.release_sidebar_width(
+                            drag,
+                            mouse.column,
+                            mouse.row,
+                            std::time::Instant::now(),
+                            outcome,
+                        );
+                    }
+                    ClientChromeDrag::SidebarSection(drag) => {
+                        self.release_sidebar_section(drag, mouse.row, outcome);
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
                     | ClientChromeDrag::AgentScrollbar { .. }
@@ -1542,7 +1588,8 @@ impl ClientShellState {
                         Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
                             section: ClientSettingsSection::Indicators
                                 | ClientSettingsSection::Sound
-                                | ClientSettingsSection::Toast,
+                                | ClientSettingsSection::Toast
+                                | ClientSettingsSection::PaneMenu,
                             ..
                         }))
                     );
@@ -1737,6 +1784,9 @@ impl ClientShellState {
             }
             return;
         }
+        if self.handle_overview_mouse(mouse, outcome) {
+            return;
+        }
 
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             let selection_hit = self.active_selection_pane();
@@ -1783,6 +1833,14 @@ impl ClientShellState {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Right) => {
+                if super::contains(self.hits.sidebar_resize_gutter, point)
+                    || super::contains(self.hits.sidebar_divider, point)
+                    || super::contains(self.hits.sidebar_section_divider, point)
+                {
+                    self.open_sidebar_context_menu(mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let pane_hit = self
                     .hits
                     .panes
@@ -1835,6 +1893,16 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                if let Some(hit) = self.space_group_hit_at(point).cloned() {
+                    self.open_space_group_context_menu(
+                        hit.endpoint_id,
+                        hit.group_id,
+                        mouse.column,
+                        mouse.row,
+                    );
+                    outcome.repaint = true;
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -1861,7 +1929,20 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .map(|hit| hit.pane_id.clone());
                 if let Some(pane_id) = pane_id {
-                    self.open_pane_context_menu(pane_id, mouse.column, mouse.row);
+                    if self.hits.panes.iter().any(|hit| {
+                        hit.pane_id == pane_id
+                            && super::contains(super::pane_presentation::title_rect(hit), point)
+                    }) {
+                        self.overlay =
+                            Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                                target: ClientContextMenuTarget::PaneTitle { pane_id },
+                                x: mouse.column,
+                                y: mouse.row,
+                                highlighted: 0,
+                            }));
+                    } else {
+                        self.open_pane_context_menu(pane_id, mouse.column, mouse.row);
+                    }
                     outcome.repaint = true;
                 }
             }
@@ -1939,7 +2020,12 @@ impl ClientShellState {
                 let previous_pane_click = self.last_pane_click.take();
                 self.workspace_press = None;
                 self.tab_press = None;
-                self.chrome_drag = None;
+                self.space_groups.press = None;
+                self.space_groups.drag = None;
+                // A press while a sidebar resize is still captured means its release was lost.
+                if !self.cancel_sidebar_resize(std::time::Instant::now(), Some(outcome)) {
+                    self.chrome_drag = None;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;
@@ -1950,28 +2036,19 @@ impl ClientShellState {
                     self.persist_chrome_preferences(outcome);
                     return;
                 }
-                if super::contains(self.hits.sidebar_divider, point) {
-                    let now = std::time::Instant::now();
-                    let double_click = self.last_sidebar_divider_click.is_some_and(|last| {
-                        now.duration_since(last) <= std::time::Duration::from_millis(350)
-                    });
-                    self.last_sidebar_divider_click = Some(now);
-                    if double_click {
-                        self.sidebar_width = self.config.sidebar_width;
-                        self.sidebar_width_manual = false;
-                        self.invalidate_pane_surface();
-                        outcome.repaint = true;
-                        outcome.resize = true;
-                        self.persist_chrome_preferences(outcome);
-                    } else {
-                        self.chrome_drag = Some(ClientChromeDrag::SidebarWidth);
-                        self.set_sidebar_width_from_column(mouse.column, outcome);
-                    }
+                if super::contains(self.hits.sidebar_resize_gutter, point)
+                    || super::contains(self.hits.sidebar_divider, point)
+                {
+                    self.press_sidebar_width_grip(
+                        mouse.column,
+                        mouse.row,
+                        std::time::Instant::now(),
+                        outcome,
+                    );
                     return;
                 }
                 if super::contains(self.hits.sidebar_section_divider, point) {
-                    self.chrome_drag = Some(ClientChromeDrag::SidebarSection);
-                    self.set_sidebar_section_from_row(mouse.row, outcome);
+                    self.press_sidebar_section_grip(mouse.column, mouse.row, outcome);
                     return;
                 }
                 if super::contains(self.hits.workspace_scrollbar, point) {
@@ -2086,6 +2163,9 @@ impl ClientShellState {
                         .saturating_add(1)
                         .min(tab_count.saturating_sub(1));
                     outcome.repaint = true;
+                    return;
+                }
+                if self.press_space_group(point) {
                     return;
                 }
                 let group_toggle = self.hits.workspaces.iter().find_map(|hit| {

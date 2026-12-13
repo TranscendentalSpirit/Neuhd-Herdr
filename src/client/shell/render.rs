@@ -248,6 +248,9 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+    pub(super) sidebar_grips: SidebarGripPresentation,
+    pub(super) overview_mode: OverviewMode,
+    pub(super) space_groups: super::space_groups::SpaceGroupPresentation<'a>,
 }
 
 pub(super) fn render_shell(
@@ -318,11 +321,13 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            state.overview_mode,
             &mut hits,
         );
     }
     if !config.mouse_capture {
         hits.sidebar_divider = Rect::default();
+        hits.sidebar_resize_gutter = Rect::default();
         hits.sidebar_section_divider = Rect::default();
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
@@ -330,12 +335,14 @@ pub(super) fn render_shell(
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();
+        hits.space_groups.clear();
         hits.agents.clear();
         hits.endpoint_agents.clear();
         hits.tab_scroll_left = Rect::default();
         hits.tab_scroll_right = Rect::default();
         hits.new_tab = Rect::default();
         hits.pane_splits.clear();
+        hits.overview_toggle.clear();
     }
     hits
 }

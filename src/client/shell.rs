@@ -10,6 +10,7 @@ mod composition;
 mod config;
 mod context_menu;
 mod copy_mode;
+mod docking;
 mod endpoint_agent_state;
 mod endpoint_agents;
 mod endpoint_navigation;
@@ -27,15 +28,30 @@ mod mouse;
 mod notification_policy;
 mod notifications;
 mod overlay_input;
+mod pane_menu;
+mod pane_presentation;
 mod preferences;
 mod render;
 mod scroll;
 mod settings;
+mod sidebar_resize;
+mod space_groups;
 mod state;
 mod surface_patch;
+mod terminal_overview;
 mod text_editor;
 mod word_selection;
 mod worktrees;
+use docking::{DockOrigin, DockState};
+use pane_menu::{PaneMenuGroup, PaneMenuVisibility};
+use sidebar_resize::{
+    SidebarBound, SidebarGripPresentation, SidebarSectionDrag, SidebarSizing, SidebarWidthDrag,
+};
+use space_groups::SpaceGroupsState;
+use terminal_overview::{
+    OverviewCardHit, OverviewDensity, OverviewMode, OverviewScope, OverviewToolbarAction,
+    TerminalOverview,
+};
 use text_editor::TextEditor;
 use word_selection::ClientWordSelection;
 

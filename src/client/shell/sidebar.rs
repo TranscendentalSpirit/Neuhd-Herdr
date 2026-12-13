@@ -1,3 +1,4 @@
+use super::super::space_groups::SpaceRow;
 use super::*;
 use ratatui::{
     text::Line,
@@ -107,6 +108,7 @@ pub(crate) fn render_collapsed_sidebar(
             workspace_id: workspace.workspace_id.clone(),
             indented: false,
             group_toggle: None,
+            space_group: None,
         });
     }
 
@@ -211,10 +213,13 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
+    let (content_area, gutter) =
+        super::super::sidebar_resize::expanded_sidebar_content(area, state.sidebar_grips.enabled);
+    hits.sidebar_resize_gutter = gutter;
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split);
     put_text(
         buffer,
         workspace_area.x,
@@ -226,7 +231,13 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let groups = state.space_groups.groups_for(&ClientEndpointId::Local);
+    let rows = super::super::space_groups::space_rows(
+        snapshot,
+        state.collapsed_groups,
+        groups,
+        state.space_groups.peeked,
+    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -236,10 +247,13 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
+    let row_heights = rows
         .iter()
-        .map(|entry| {
-            snapshot
+        .map(|row| match row {
+            SpaceRow::Group(group_row) => {
+                super::super::space_groups::group_row_height(groups.get(group_row.group))
+            }
+            SpaceRow::Space(entry) => snapshot
                 .workspaces
                 .get(entry.index)
                 .map(|workspace| {
@@ -253,18 +267,10 @@ pub(crate) fn render_sidebar(
                     .max(1)
                     .min(u16::MAX as usize) as u16
                 })
-                .unwrap_or(1)
+                .unwrap_or(1),
         })
         .collect::<Vec<_>>();
-    let gaps = entries
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            entries
-                .get(index + 1)
-                .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
-        })
-        .collect::<Vec<_>>();
+    let gaps = super::super::space_groups::row_gaps(&rows, config.spaces.row_gap);
     let mut metrics = super::scroll::list_scroll_metrics(
         &row_heights,
         &gaps,
@@ -272,10 +278,9 @@ pub(crate) fn render_sidebar(
         *state.workspace_scroll,
     );
     if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
-            .iter()
-            .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
+        if let Some(target) = rows.iter().position(
+            |row| matches!(row, SpaceRow::Space(entry) if snapshot.workspaces[entry.index].focused),
+        ) {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
                 &row_heights,
                 &gaps,
@@ -299,7 +304,49 @@ pub(crate) fn render_sidebar(
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let mut y = body.y;
-    for (entry_position, entry) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+    for (row_position, row) in rows.iter().enumerate().skip(*state.workspace_scroll) {
+        let gap = gaps.get(row_position).copied().unwrap_or(0);
+        let entry = match row {
+            SpaceRow::Group(group_row) => {
+                if y >= body.bottom() {
+                    break;
+                }
+                let Some(group) = groups.get(group_row.group) else {
+                    continue;
+                };
+                // The divider rows sit above the header; a short body drops them first.
+                let height = super::super::space_groups::group_row_height(Some(group))
+                    .min(body.height.max(1));
+                if y.saturating_add(height) > body.bottom() {
+                    break;
+                }
+                let (section, rect) =
+                    super::super::space_groups::split_group_row(body.x, y, content_width, height);
+                super::super::space_groups::render_group_section(
+                    buffer, section, group, false, palette,
+                );
+                super::super::space_groups::render_group_header(
+                    buffer,
+                    rect,
+                    group,
+                    group_row,
+                    state
+                        .space_groups
+                        .header_look(&ClientEndpointId::Local, &group.id, false),
+                    config.status_indicators,
+                    palette,
+                );
+                hits.space_groups
+                    .push(super::super::space_groups::SpaceGroupHit {
+                        rect,
+                        endpoint_id: ClientEndpointId::Local,
+                        group_id: group.id.clone(),
+                    });
+                y = y.saturating_add(height + gap);
+                continue;
+            }
+            SpaceRow::Space(entry) => entry,
+        };
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
@@ -323,7 +370,7 @@ pub(crate) fn render_sidebar(
         }
         render_workspace_rows(
             buffer,
-            rect,
+            super::super::space_groups::nested_rect(rect, entry.space_group.is_some()),
             status,
             config.status_indicators,
             entry,
@@ -348,10 +395,11 @@ pub(crate) fn render_sidebar(
             workspace_id: workspace.workspace_id.clone(),
             indented: entry.indented,
             group_toggle,
+            space_group: entry
+                .space_group
+                .and_then(|index| groups.get(index))
+                .map(|group| group.id.clone()),
         });
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
         y = y.saturating_add(row_height + gap);
     }
 
@@ -365,12 +413,13 @@ pub(crate) fn render_sidebar(
         *row >= workspace_area.y.saturating_add(1)
             && *row < workspace_area.bottom().saturating_sub(1)
     }) {
+        let indent = state.space_groups.indicator_indent().min(body.width);
         put_text(
             buffer,
-            body.x,
+            body.x.saturating_add(indent),
             row,
-            body.width,
-            &"─".repeat(body.width as usize),
+            body.width.saturating_sub(indent),
+            &"─".repeat(body.width.saturating_sub(indent) as usize),
             Style::default().fg(palette.accent),
         );
     }
@@ -438,11 +487,19 @@ pub(crate) fn render_sidebar(
         state.agent_scroll,
         hits,
     );
+    super::super::sidebar_resize::render_sidebar_grips(
+        buffer,
+        area,
+        gutter,
+        hits.sidebar_section_divider,
+        state.sidebar_grips,
+        palette,
+    );
 
     hits.sidebar_toggle = Rect::new(
-        area.right().saturating_sub(2),
+        content_area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),
-        u16::from(area.width > 1),
+        u16::from(content_area.width > 1),
         u16::from(area.height > 0),
     );
     put_text(
@@ -459,6 +516,52 @@ pub(crate) fn workspace_entries(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
 ) -> Vec<WorkspaceEntry> {
+    // Rendered every frame: collect rows directly, without building per-space units.
+    let mut entries = Vec::with_capacity(snapshot.workspaces.len());
+    walk_workspace_units(snapshot, collapsed_groups, |event| {
+        if let UnitEvent::Entry(entry) = event {
+            entries.push(entry);
+        }
+    });
+    entries
+}
+
+/// One sidebar unit: a single space, or a worktree family that always moves together.
+pub(in crate::client::shell) struct WorkspaceUnit {
+    /// Visible rows, the family parent first.
+    pub(in crate::client::shell) entries: Vec<WorkspaceEntry>,
+    /// Every workspace in the unit in snapshot order, including collapsed worktree children.
+    pub(in crate::client::shell) members: Vec<usize>,
+}
+
+pub(in crate::client::shell) fn workspace_units(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+) -> Vec<WorkspaceUnit> {
+    let mut units = Vec::new();
+    let mut entries = Vec::new();
+    walk_workspace_units(snapshot, collapsed_groups, |event| match event {
+        UnitEvent::Entry(entry) => entries.push(entry),
+        UnitEvent::End(members) => units.push(WorkspaceUnit {
+            entries: std::mem::take(&mut entries),
+            members: members.to_vec(),
+        }),
+    });
+    units
+}
+
+/// A step of the sidebar walk: a unit's visible rows in order, then its end with every member.
+enum UnitEvent<'a> {
+    Entry(WorkspaceEntry),
+    End(&'a [usize]),
+}
+
+/// The worktree-aware sidebar projection, shared by the flat rows and the unit list.
+fn walk_workspace_units(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+    mut visit: impl FnMut(UnitEvent<'_>),
+) {
     let mut members = HashMap::<&str, Vec<usize>>::new();
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {
         if let Some(worktree) = &workspace.worktree {
@@ -482,19 +585,21 @@ pub(crate) fn workspace_entries(
         })
         .map(|(key, _)| *key)
         .collect::<HashSet<_>>();
+    let entry = |index, indented, last_child| WorkspaceEntry {
+        index,
+        indented,
+        last_child,
+        space_group: None,
+    };
     let mut emitted = HashSet::<&str>::new();
-    let mut entries = Vec::new();
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {
         let Some(worktree) = workspace
             .worktree
             .as_ref()
             .filter(|worktree| grouped.contains(worktree.key.as_str()))
         else {
-            entries.push(WorkspaceEntry {
-                index,
-                indented: false,
-                last_child: false,
-            });
+            visit(UnitEvent::Entry(entry(index, false, false)));
+            visit(UnitEvent::End(std::slice::from_ref(&index)));
             continue;
         };
         if !emitted.insert(&worktree.key) {
@@ -509,11 +614,7 @@ pub(crate) fn workspace_entries(
                 .as_ref()
                 .is_some_and(|worktree| !worktree.is_linked_worktree)
         }) {
-            entries.push(WorkspaceEntry {
-                index: parent,
-                indented: false,
-                last_child: false,
-            });
+            visit(UnitEvent::Entry(entry(parent, false, false)));
         }
         if collapsed_groups.contains(&worktree.key) {
             if let Some(active) = group_members.iter().copied().find(|member| {
@@ -524,12 +625,9 @@ pub(crate) fn workspace_entries(
                         .as_ref()
                         .is_some_and(|worktree| worktree.is_linked_worktree)
             }) {
-                entries.push(WorkspaceEntry {
-                    index: active,
-                    indented: true,
-                    last_child: true,
-                });
+                visit(UnitEvent::Entry(entry(active, true, true)));
             }
+            visit(UnitEvent::End(group_members));
             continue;
         }
         let children = group_members
@@ -543,14 +641,14 @@ pub(crate) fn workspace_entries(
             })
             .collect::<Vec<_>>();
         for (child_index, child) in children.iter().enumerate() {
-            entries.push(WorkspaceEntry {
-                index: *child,
-                indented: true,
-                last_child: child_index + 1 == children.len(),
-            });
+            visit(UnitEvent::Entry(entry(
+                *child,
+                true,
+                child_index + 1 == children.len(),
+            )));
         }
+        visit(UnitEvent::End(group_members));
     }
-    entries
 }
 
 fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {

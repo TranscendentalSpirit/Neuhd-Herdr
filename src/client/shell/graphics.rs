@@ -65,6 +65,9 @@ impl ClientShellState {
             crate::kitty_graphics::surface::Visibility::Hidden
         } else if self.hits.popup.is_some() {
             crate::kitty_graphics::surface::Visibility::Popup
+        } else if self.overview_presenting() {
+            // Compact cards are text summaries; pane images belong to the full layout.
+            crate::kitty_graphics::surface::Visibility::Hidden
         } else {
             crate::kitty_graphics::surface::Visibility::Main
         };

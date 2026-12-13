@@ -725,6 +725,47 @@ pub enum PaneResizeReason {
     Unchanged,
 }
 
+/// Maximum terminals summarized by one `pane.excerpts` request.
+pub const PANE_EXCERPTS_MAX_PANES: usize = 64;
+/// Maximum content rows returned per terminal excerpt.
+pub const PANE_EXCERPTS_MAX_LINES: u16 = 20;
+
+/// Batched, bounded tail excerpts of live terminal rows for overview summaries.
+///
+/// Each excerpt follows the live bottom of the terminal (not a scrolled-back viewport): the
+/// last rendered rows up to the cursor or last content row on the primary screen, or the last
+/// rows of the live alternate screen. Trailing blank padding is trimmed; blank rows inside the
+/// excerpt are kept. Terminals whose revision matches `known` return no rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneExcerptsParams {
+    pub pane_ids: Vec<String>,
+    pub lines: u16,
+    #[serde(default)]
+    pub format: ReadFormat,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<PaneExcerptRevision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneExcerptRevision {
+    pub pane_id: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneExcerpt {
+    pub pane_id: String,
+    pub revision: u64,
+    /// The caller's known revision is current; `rows` is empty.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub unchanged: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<String>,
+    /// Rows come from the live screen of a full-screen (alternate screen) program.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub alternate_screen: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneReadResult {
     pub pane_id: String,

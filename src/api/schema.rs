@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod agents;
 pub mod commands;
 pub mod common;
+pub mod docking;
 pub mod events;
 pub mod integrations;
 pub(crate) mod operations;
@@ -18,6 +19,7 @@ pub mod worktrees;
 pub use agents::*;
 pub use commands::*;
 pub use common::*;
+pub use docking::*;
 pub use events::*;
 pub use integrations::*;
 pub use panes::*;
@@ -145,6 +147,8 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    PaneExcerpts(PaneExcerptsParams) => "pane.excerpts", false, true;
+    LayoutDock(LayoutDockParams) => "layout.dock", true, true;
 }
 
 #[cfg(test)]

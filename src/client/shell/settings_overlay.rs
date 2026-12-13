@@ -42,12 +42,16 @@ pub(super) fn render_settings_overlay(
     let integration_height = 14u16
         .saturating_add(settings.integrations.len().max(1) as u16)
         .saturating_add(settings.integration_messages.len().min(6) as u16);
-    let height = if settings.section == ClientSettingsSection::Integrations {
-        integration_height.max(22)
-    } else {
-        22
+    let height = match settings.section {
+        ClientSettingsSection::Integrations => integration_height.max(22),
+        // Title, rule, and every pane menu row fit without scrolling when the screen allows.
+        ClientSettingsSection::PaneMenu => {
+            9 + super::super::pane_menu::PANE_MENU_SETTINGS_ROWS.len() as u16 + 2
+        }
+        _ => 22,
     };
-    let popup = popup(buffer.area, 76, height)?;
+    // Wide enough for every section tab; narrower screens scroll the tab strip.
+    let popup = popup(buffer.area, 88, height)?;
     let inner = panel(buffer, popup, palette.accent, palette.panel_bg)?;
     if inner.width < 20 || inner.height < 8 {
         return None;
@@ -70,15 +74,33 @@ pub(super) fn render_settings_overlay(
             .integrations
             .iter()
             .any(|integration| integration.state == crate::api::schema::IntegrationState::Outdated);
-    let mut tab_x = inner.x;
-    let mut tab_hits = Vec::new();
-    for section in ClientSettingsSection::ALL {
-        let badge = *section == ClientSettingsSection::Integrations && integration_badge;
-        let label = if badge {
+    let tab_label = |section: ClientSettingsSection| {
+        if section == ClientSettingsSection::Integrations && integration_badge {
             format!(" ● {} ", section.label())
         } else {
             format!(" {} ", section.label())
-        };
+        }
+    };
+    // On narrow screens the strip starts late enough that the active tab stays visible.
+    let active_index = ClientSettingsSection::ALL
+        .iter()
+        .position(|section| *section == settings.section)
+        .unwrap_or(0);
+    let mut first_tab = 0;
+    while first_tab < active_index
+        && ClientSettingsSection::ALL[first_tab..=active_index]
+            .iter()
+            .map(|section| display_width(&tab_label(*section)).saturating_add(1))
+            .sum::<u16>()
+            > inner.width.saturating_add(1)
+    {
+        first_tab += 1;
+    }
+    let mut tab_x = inner.x;
+    let mut tab_hits = Vec::new();
+    for section in &ClientSettingsSection::ALL[first_tab..] {
+        let badge = *section == ClientSettingsSection::Integrations && integration_badge;
+        let label = tab_label(*section);
         let width = display_width(&label).min(inner.right().saturating_sub(tab_x));
         let rect = Rect::new(tab_x, inner.y + 1, width, 1);
         let active = *section == settings.section;
@@ -197,6 +219,33 @@ pub(super) fn render_settings_overlay(
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }
+        ClientSettingsSection::Sidebar => {
+            render_action_section(
+                buffer,
+                content,
+                "sidebar size",
+                &settings.section_status,
+                super::super::settings::SIDEBAR_SETTINGS_CHOICES,
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
+        ClientSettingsSection::View => {
+            render_action_section(
+                buffer,
+                content,
+                "terminal view · compact shows recent rows of every terminal",
+                &settings.section_status,
+                super::super::settings::VIEW_SETTINGS_CHOICES,
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
+        ClientSettingsSection::PaneMenu => {
+            render_pane_menu_section(buffer, content, settings, palette, &mut choice_hits);
+        }
     }
 
     let installable = settings
@@ -211,10 +260,10 @@ pub(super) fn render_settings_overlay(
         button(
             buffer,
             primary,
-            if settings.section == ClientSettingsSection::Integrations {
-                " ↵ install "
-            } else {
-                " ↵ apply "
+            match settings.section {
+                ClientSettingsSection::Integrations => " ↵ install ",
+                ClientSettingsSection::PaneMenu => " ↵ toggle ",
+                _ => " ↵ apply ",
             },
             Style::default()
                 .fg(contrast(palette))
@@ -234,14 +283,27 @@ pub(super) fn render_settings_overlay(
             .bg(palette.surface0)
             .add_modifier(Modifier::BOLD),
     );
-    put_text(
-        buffer,
-        inner.x,
-        inner.bottom().saturating_sub(2),
-        inner.width,
-        " ↑↓ select  tab section",
-        Style::default().fg(palette.overlay1).bg(palette.panel_bg),
-    );
+    match settings.notice.as_deref() {
+        Some(notice) => put_text(
+            buffer,
+            inner.x,
+            inner.bottom().saturating_sub(2),
+            inner.width,
+            &format!(" {notice}"),
+            Style::default()
+                .fg(palette.accent)
+                .bg(palette.panel_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        None => put_text(
+            buffer,
+            inner.x,
+            inner.bottom().saturating_sub(2),
+            inner.width,
+            " ↑↓ select  tab section",
+            Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+        ),
+    }
 
     Some(OverlayRender {
         area: popup,
@@ -291,6 +353,114 @@ fn render_choice_section(
         }
         let rect = Rect::new(area.x, y, area.width, 1);
         draw_choice(buffer, rect, choice, index == selected, false, palette);
+        hits.push((rect, index));
+    }
+}
+
+/// A compact list of immediately applied actions: title, status line, one action per row.
+fn render_action_section(
+    buffer: &mut Buffer,
+    area: Rect,
+    title: &str,
+    status: &str,
+    choices: &[&str],
+    selected: usize,
+    palette: &Palette,
+    hits: &mut Vec<(Rect, usize)>,
+) {
+    put_text(
+        buffer,
+        area.x,
+        area.y,
+        area.width,
+        title,
+        Style::default()
+            .fg(palette.text)
+            .bg(palette.panel_bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    put_text(
+        buffer,
+        area.x,
+        area.y + 1,
+        area.width,
+        status,
+        Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+    );
+    for (index, choice) in choices.iter().enumerate() {
+        let y = area.y + 2 + index as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        let rect = Rect::new(area.x, y, area.width, 1);
+        draw_choice(buffer, rect, choice, index == selected, false, palette);
+        hits.push((rect, index));
+    }
+}
+
+/// Group and action checkboxes for the pane right-click menu, then reset. The list scrolls to
+/// keep the selected row visible on short screens.
+fn render_pane_menu_section(
+    buffer: &mut Buffer,
+    area: Rect,
+    settings: &ClientSettingsOverlay,
+    palette: &Palette,
+    hits: &mut Vec<(Rect, usize)>,
+) {
+    use super::super::pane_menu::{
+        pane_menu_settings_label, PaneMenuSettingsRow, PANE_MENU_SETTINGS_ROWS,
+        PANE_MENU_SETTINGS_RULE, PANE_MENU_SETTINGS_TITLE,
+    };
+
+    put_text(
+        buffer,
+        area.x,
+        area.y,
+        area.width,
+        PANE_MENU_SETTINGS_TITLE,
+        Style::default()
+            .fg(palette.text)
+            .bg(palette.panel_bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    put_text(
+        buffer,
+        area.x,
+        area.y + 1,
+        area.width,
+        PANE_MENU_SETTINGS_RULE,
+        Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+    );
+    let list = Rect::new(
+        area.x,
+        area.y.saturating_add(2),
+        area.width,
+        area.height.saturating_sub(2),
+    );
+    let visible = usize::from(list.height);
+    if visible == 0 {
+        return;
+    }
+    let scroll = settings.selected.saturating_sub(visible - 1);
+    for (offset, (index, row)) in PANE_MENU_SETTINGS_ROWS
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .enumerate()
+    {
+        let rect = Rect::new(list.x, list.y + offset as u16, list.width, 1);
+        let label = pane_menu_settings_label(*row, settings.pane_menu);
+        let selected = index == settings.selected;
+        draw_choice(buffer, rect, &label, selected, false, palette);
+        let muted = match row {
+            PaneMenuSettingsRow::Entry(entry) => !settings.pane_menu.shows(*entry),
+            PaneMenuSettingsRow::Group(group) => !settings.pane_menu.group_shown(*group),
+            PaneMenuSettingsRow::Reset => false,
+        };
+        if muted && !selected {
+            buffer.set_style(rect, Style::default().fg(palette.overlay0));
+        }
         hits.push((rect, index));
     }
 }

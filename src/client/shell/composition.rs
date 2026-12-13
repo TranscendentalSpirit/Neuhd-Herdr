@@ -54,6 +54,7 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let sidebar_grips = self.sidebar_grip_presentation();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -77,6 +78,13 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            sidebar_grips,
+            overview_mode: self.terminal_overview.options.mode,
+            space_groups: super::space_groups::presentation(
+                &self.space_groups,
+                &self.chrome_drag,
+                &self.active_endpoint_id,
+            ),
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -124,6 +132,9 @@ impl ClientShellState {
                 &message,
                 Style::default().fg(self.config.palette.overlay0),
             );
+        }
+        if layout.sidebar.width > 0 {
+            let _ = self.render_sidebar_feedback(&mut buffer, layout);
         }
         render::render_mode_bar(
             &mut buffer,
@@ -198,13 +209,15 @@ impl ClientShellState {
             Some(ClientChromeDrag::Workspace {
                 source_workspace_id,
                 target,
+                ..
             }) => (
                 Some(source_workspace_id.as_str()),
                 target.as_ref().map(|(_, row)| *row),
             ),
-            _ => (None, None),
+            _ => (None, self.space_groups.reorder_indicator_row()),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let sidebar_grips = self.sidebar_grip_presentation();
         self.hits = render::render_shell(
             &mut buffer,
             layout,
@@ -233,8 +246,34 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                sidebar_grips,
+                overview_mode: self.terminal_overview.options.mode,
+                space_groups: super::space_groups::presentation(
+                    &self.space_groups,
+                    &self.chrome_drag,
+                    &self.active_endpoint_id,
+                ),
             },
         );
+        // Compact replaces the pane surface with summaries; the surface keeps arriving so the
+        // full layout is current the moment the user returns to it.
+        let overview = self.terminal_overview.options.mode == OverviewMode::Compact;
+        if overview {
+            let online = self.endpoint_status(&self.active_endpoint_id)
+                == Some(ClientEndpointStatus::Online);
+            super::terminal_overview::render_terminal_overview(
+                &mut buffer,
+                layout.pane_surface,
+                super::terminal_overview::OverviewRenderContext {
+                    snapshot,
+                    palette: &self.config.palette,
+                    status_indicators: self.config.status_indicators,
+                    online,
+                },
+                &mut self.terminal_overview,
+                &mut self.hits,
+            );
+        }
         self.hits.panes = surface
             .panes
             .iter()
@@ -304,8 +343,15 @@ impl ClientShellState {
                 topology_signature,
             })
             .collect();
-        if !self.config.mouse_capture {
+        if !self.config.mouse_capture || overview {
             self.hits.pane_splits.clear();
+        }
+        if overview {
+            self.hits.panes.clear();
+        }
+        if !self.config.mouse_capture {
+            self.hits.overview_toolbar.clear();
+            self.hits.overview_cards.clear();
         }
         let mode_bar_area = if layout.mobile_header.is_empty()
             && self.config.tab_bar_position == TabBarPositionConfig::Bottom
@@ -343,7 +389,9 @@ impl ClientShellState {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
-        blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        if !overview {
+            blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
@@ -413,6 +461,27 @@ impl ClientShellState {
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
         }
         self.render_link_hover(&mut frame, &mut occlusion);
+        let dock_grips = self.render_dock_grips(&mut frame, &mut occlusion);
+        self.hits.dock_grips = dock_grips;
+        if self.dock_overlay_visible() {
+            // The preview replaces the panes while a gesture is live, so no cursor shows.
+            let cursor = if self.dock.gesture.is_some() {
+                None
+            } else {
+                frame.cursor.clone()
+            };
+            let mut composed = frame.to_ratatui_buffer()?;
+            for rect in self.render_dock_overlay(&mut composed, layout) {
+                occlusion.cover(rect);
+            }
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+        }
+        if self.sidebar_feedback_text().is_some() {
+            let cursor = frame.cursor.clone();
+            let mut composed = frame.to_ratatui_buffer()?;
+            occlusion.cover(self.render_sidebar_feedback(&mut composed, layout));
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+        }
         if self.mode == ClientShellMode::Copy {
             frame.cursor = None;
             if let Some(copy_mode) = self.copy_mode.as_ref() {
@@ -642,6 +711,10 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
+        if self.isolated_pane.is_some() && self.isolated_pane_rect().is_none() {
+            self.isolated_pane = None;
+        }
+        self.render_pane_presentation(&mut frame, &mut occlusion);
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {

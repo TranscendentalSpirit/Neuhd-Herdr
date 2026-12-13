@@ -15,7 +15,7 @@ impl ClientShellState {
         }
         self.dismissed_product_announcement =
             Some((announcement.version.clone(), announcement.id.clone()));
-        self.chrome_drag = None;
+        self.abandon_chrome_drag();
         self.push_endpoint_method_with_kind(
             crate::api::schema::Method::ProductAnnouncementDismiss(
                 crate::api::schema::ProductAnnouncementDismissParams {
@@ -67,7 +67,7 @@ impl ClientShellState {
             return;
         };
         self.overlay = Some(ClientShellOverlay::ReleaseNotes(release_notes_state(notes)));
-        self.chrome_drag = None;
+        self.abandon_chrome_drag();
     }
 
     pub(super) fn dismiss_release_notes(&mut self, outcome: &mut ClientShellInput) {
@@ -78,7 +78,7 @@ impl ClientShellState {
                 return;
             }
         };
-        self.chrome_drag = None;
+        self.abandon_chrome_drag();
         self.mode = if self
             .snapshot
             .as_deref()
@@ -993,6 +993,53 @@ impl ClientShellState {
                     label: Some(trimmed.to_owned()),
                 },
             )),
+            ClientRenameTarget::SidebarWidth { min, max, .. } => {
+                if let Err(error) = self.set_sidebar_width_value(trimmed, outcome) {
+                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                        title: rename.title,
+                        input: rename.input,
+                        target: ClientRenameTarget::SidebarWidth {
+                            min,
+                            max,
+                            error: Some(error),
+                        },
+                    }));
+                }
+                None
+            }
+            ClientRenameTarget::SidebarBound {
+                bound, min, max, ..
+            } => {
+                if let Err(error) = self.save_sidebar_bound(bound, trimmed, outcome) {
+                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                        title: rename.title,
+                        input: rename.input,
+                        target: ClientRenameTarget::SidebarBound {
+                            bound,
+                            min,
+                            max,
+                            error: Some(error),
+                        },
+                    }));
+                }
+                None
+            }
+            target @ (ClientRenameTarget::NewSpaceGroup { .. }
+            | ClientRenameTarget::SpaceGroup { .. }
+            | ClientRenameTarget::SpaceGroupSection { .. }) => {
+                self.save_space_group_name(&target, trimmed, outcome);
+                None
+            }
+            ClientRenameTarget::OverviewLines { .. } => {
+                if let Err(error) = self.set_overview_lines_value(trimmed, outcome) {
+                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                        title: rename.title,
+                        input: rename.input,
+                        target: ClientRenameTarget::OverviewLines { error: Some(error) },
+                    }));
+                }
+                None
+            }
         };
         if let Some(method) = method {
             self.push_endpoint_method(method, outcome);

@@ -117,16 +117,26 @@ impl ClientShellState {
                         index,
                         indented: false,
                         last_child: false,
+                        space_group: None,
                     })
                     .collect()
+            } else if mobile && surface_available {
+                render::workspace_entries(snapshot, &empty_collapsed_groups)
             } else {
-                let collapsed_groups = if mobile && surface_available {
-                    &empty_collapsed_groups
-                } else {
+                // Follow the sidebar: named groups first, collapsed members skipped.
+                super::space_groups::space_rows(
+                    snapshot,
                     self.collapsed_groups_for_endpoint(&endpoint.endpoint_id)
-                        .unwrap_or(&empty_collapsed_groups)
-                };
-                render::workspace_entries(snapshot, collapsed_groups)
+                        .unwrap_or(&empty_collapsed_groups),
+                    self.space_groups_for(&endpoint.endpoint_id),
+                    &[],
+                )
+                .into_iter()
+                .filter_map(|row| match row {
+                    super::space_groups::SpaceRow::Space(entry) => Some(entry),
+                    super::space_groups::SpaceRow::Group(_) => None,
+                })
+                .collect()
             };
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {

@@ -303,6 +303,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             target: ClientContextMenuTarget::Tab {
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
+                dock: false,
             },
             x: 35,
             y: 8,
@@ -318,6 +319,9 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             integration_messages: Vec::new(),
             loading_integrations: false,
             installing_integrations: false,
+            notice: None,
+            section_status: String::new(),
+            pane_menu: Default::default(),
         }),
     ];
     for overlay in overlays {

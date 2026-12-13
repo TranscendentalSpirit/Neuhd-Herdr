@@ -651,6 +651,10 @@ impl ClientShellState {
                 endpoint.agent_view_projection = None;
             }
         }
+        // Closed spaces leave their sidebar groups; save so a reused ID never inherits one.
+        if self.prune_space_groups(endpoint_id) {
+            self.persist_chrome_preferences(&mut ClientShellInput::default());
+        }
     }
 
     pub(crate) fn acknowledge_active_surface_agents(&mut self, surface: &PaneSurfaceFrame) -> bool {

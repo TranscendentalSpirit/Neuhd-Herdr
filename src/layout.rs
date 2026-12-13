@@ -70,6 +70,7 @@ pub enum NavDirection {
 }
 
 /// A node in the BSP tree. Public for serialization.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Pane(PaneId),
     Split {
@@ -353,13 +354,188 @@ impl TileLayout {
     }
 
     /// Reconstruct a layout from a saved tree.
-    /// Reconstruct a layout from a saved tree.
     pub fn from_saved(root: Node, focus: PaneId) -> Self {
         Self {
             root,
             focus,
             prev_focus: None,
         }
+    }
+
+    /// Replace the tree with the result of a validated structural edit (docking), focusing
+    /// `focus`. Focus history survives when it still names a pane in the new tree. Returns
+    /// false, leaving the layout untouched, when `focus` is not in `root`.
+    pub(crate) fn replace_tree(&mut self, root: Node, focus: PaneId) -> bool {
+        let mut ids = Vec::new();
+        collect_ids(&root, &mut ids);
+        if !ids.contains(&focus) {
+            return false;
+        }
+        self.root = root;
+        if self.prev_focus.is_some_and(|prev| !ids.contains(&prev)) {
+            self.prev_focus = None;
+        }
+        if ids.contains(&self.focus) {
+            self.set_focus(focus);
+        } else {
+            self.focus = focus;
+        }
+        if self.prev_focus == Some(self.focus) {
+            self.prev_focus = None;
+        }
+        true
+    }
+
+    /// The pane that keeps focus once `removed` leaves this layout: unchanged unless `removed`
+    /// is focused, then the pane focus came from, else its tree-order neighbor — the same
+    /// choice `close_focused` makes.
+    pub(crate) fn focus_after_removing(&self, removed: PaneId) -> Option<PaneId> {
+        if removed != self.focus {
+            return Some(self.focus);
+        }
+        let ids = self.pane_ids();
+        let pos = ids.iter().position(|id| *id == removed)?;
+        if let Some(prev) = self
+            .prev_focus
+            .filter(|prev| *prev != removed && ids.contains(prev))
+        {
+            return Some(prev);
+        }
+        ids.get(pos + 1)
+            .or_else(|| pos.checked_sub(1).and_then(|before| ids.get(before)))
+            .copied()
+    }
+}
+
+// --- Docking: pure four-sided subtree placement ---
+
+/// The side of a target on which docked content lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DockSide {
+    pub fn direction(self) -> Direction {
+        match self {
+            Self::Left | Self::Right => Direction::Horizontal,
+            Self::Top | Self::Bottom => Direction::Vertical,
+        }
+    }
+
+    /// Whether docked content becomes the first (left/top) child of the new split.
+    pub fn content_first(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+}
+
+/// What docked content attaches to inside a layout tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockAnchor {
+    /// Split beside one pane; the rest of the layout keeps its cells.
+    Pane(PaneId),
+    /// Split beside the whole layout.
+    Root,
+}
+
+/// The pane ids of a tree in layout (in-order) order.
+pub fn node_pane_ids(node: &Node) -> Vec<PaneId> {
+    let mut ids = Vec::new();
+    collect_ids(node, &mut ids);
+    ids
+}
+
+/// Every pane of a tree laid out in `area`, in layout order, before pane chrome.
+pub fn node_panes(node: &Node, area: Rect, focus: PaneId) -> Vec<PaneInfo> {
+    let mut panes = Vec::new();
+    collect_panes(node, area, focus, &mut panes);
+    panes
+}
+
+/// Rounded cell tiles of every pane in a tree, in layout order, before pane chrome.
+pub fn node_tiles(node: &Node, area: Rect) -> Vec<(PaneId, Rect)> {
+    node_panes(node, area, PaneId::from_raw(0))
+        .into_iter()
+        .map(|info| (info.id, info.rect))
+        .collect()
+}
+
+/// The tree after docking `content` beside `anchor`: the anchor (one pane, or the whole tree)
+/// and the content share a new split whose `content_share` goes to the content. Both subtrees
+/// keep their internal splits and ratios. None when the anchor is missing or the trees share a
+/// pane.
+pub fn docked_tree(
+    root: &Node,
+    anchor: DockAnchor,
+    content: &Node,
+    side: DockSide,
+    content_share: f32,
+) -> Option<Node> {
+    let root_ids = node_pane_ids(root);
+    if node_pane_ids(content)
+        .iter()
+        .any(|pane| root_ids.contains(pane))
+    {
+        return None;
+    }
+    match anchor {
+        DockAnchor::Root => Some(wrap_docked(
+            root.clone(),
+            content.clone(),
+            side,
+            content_share,
+        )),
+        DockAnchor::Pane(target) => {
+            let mut tree = root.clone();
+            let slot = find_pane_mut(&mut tree, target)?;
+            *slot = wrap_docked(Node::Pane(target), content.clone(), side, content_share);
+            Some(tree)
+        }
+    }
+}
+
+/// The tree after moving one of its panes beside `anchor` in the same tree: the pane leaves its
+/// split first (its sibling takes the freed cells), then docks beside the anchor resolved in the
+/// remaining tree. None when the pane is absent or alone, or the anchor is the pane itself.
+pub fn rearranged_tree(
+    root: &Node,
+    pane: PaneId,
+    anchor: DockAnchor,
+    side: DockSide,
+    content_share: f32,
+) -> Option<Node> {
+    if anchor == DockAnchor::Pane(pane) {
+        return None;
+    }
+    let remaining = tree_without(root, pane)?;
+    docked_tree(&remaining, anchor, &Node::Pane(pane), side, content_share)
+}
+
+/// The tree with one pane removed and its sibling promoted into the freed split. None when the
+/// pane is absent or is the only pane.
+pub fn tree_without(root: &Node, pane: PaneId) -> Option<Node> {
+    let ids = node_pane_ids(root);
+    if ids.len() < 2 || !ids.contains(&pane) {
+        return None;
+    }
+    remove_pane(root.clone(), pane)
+}
+
+fn wrap_docked(existing: Node, content: Node, side: DockSide, content_share: f32) -> Node {
+    let share = valid_split_ratio(content_share);
+    let (first, second, ratio) = if side.content_first() {
+        (content, existing, share)
+    } else {
+        (existing, content, 1.0 - share)
+    };
+    Node::Split {
+        direction: side.direction(),
+        ratio,
+        first: Box::new(first),
+        second: Box::new(second),
     }
 }
 
@@ -1329,6 +1505,212 @@ mod tests {
         assert_eq!(layout.focused(), pane(4));
         assert!(layout.close_focused());
         assert_eq!(layout.focused(), pane(2));
+    }
+
+    fn vertical_pair(top: u32, bottom: u32, ratio: f32) -> Node {
+        Node::Split {
+            direction: Direction::Vertical,
+            ratio,
+            first: Box::new(Node::Pane(pane(top))),
+            second: Box::new(Node::Pane(pane(bottom))),
+        }
+    }
+
+    #[test]
+    fn docking_on_each_side_of_the_whole_layout_keeps_both_subtrees_intact() {
+        let destination = sample_layout();
+        let content = vertical_pair(10, 11, 0.3);
+        for (side, direction, content_first) in [
+            (DockSide::Left, Direction::Horizontal, true),
+            (DockSide::Right, Direction::Horizontal, false),
+            (DockSide::Top, Direction::Vertical, true),
+            (DockSide::Bottom, Direction::Vertical, false),
+        ] {
+            let docked = docked_tree(destination.root(), DockAnchor::Root, &content, side, 0.5)
+                .expect("dock succeeds");
+            let Node::Split {
+                direction: actual,
+                ratio,
+                first,
+                second,
+            } = &docked
+            else {
+                panic!("docking wraps the root in a split");
+            };
+            assert_eq!(*actual, direction);
+            assert_eq!(*ratio, 0.5);
+            let (docked_content, kept) = if content_first {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            assert_eq!(
+                **docked_content, content,
+                "content keeps its splits and ratio"
+            );
+            assert_eq!(**kept, *destination.root(), "destination tree is unchanged");
+        }
+    }
+
+    #[test]
+    fn docking_beside_a_pane_splits_only_that_pane_with_rounded_cells() {
+        let destination = sample_layout();
+        let area = Rect::new(0, 0, 101, 40);
+        let before = node_tiles(destination.root(), area);
+        let docked = docked_tree(
+            destination.root(),
+            DockAnchor::Pane(pane(2)),
+            &Node::Pane(pane(10)),
+            DockSide::Left,
+            0.5,
+        )
+        .expect("dock succeeds");
+        let after = node_tiles(&docked, area);
+        let tile = |tiles: &[(PaneId, Rect)], id: u32| {
+            tiles
+                .iter()
+                .find_map(|(pane_id, rect)| (*pane_id == pane(id)).then_some(*rect))
+                .expect("pane tile")
+        };
+        for unchanged in [1, 3, 4] {
+            assert_eq!(tile(&after, unchanged), tile(&before, unchanged));
+        }
+        let target = tile(&before, 2);
+        let (left, right) = split_rect(target, Direction::Horizontal, 0.5);
+        assert_eq!(
+            tile(&after, 10),
+            left,
+            "content takes the left half of the pane"
+        );
+        assert_eq!(tile(&after, 2), right);
+        assert_eq!(
+            node_pane_ids(&docked),
+            [pane(1), pane(10), pane(2), pane(3), pane(4)]
+        );
+    }
+
+    #[test]
+    fn docking_rejects_missing_anchors_and_shared_panes() {
+        let destination = sample_layout();
+        assert!(docked_tree(
+            destination.root(),
+            DockAnchor::Pane(pane(99)),
+            &Node::Pane(pane(10)),
+            DockSide::Right,
+            0.5
+        )
+        .is_none());
+        assert!(docked_tree(
+            destination.root(),
+            DockAnchor::Root,
+            &vertical_pair(10, 3, 0.5),
+            DockSide::Right,
+            0.5
+        )
+        .is_none());
+        let share = docked_tree(
+            destination.root(),
+            DockAnchor::Root,
+            &Node::Pane(pane(10)),
+            DockSide::Right,
+            0.3,
+        )
+        .expect("dock succeeds");
+        let Node::Split { ratio, .. } = share else {
+            panic!("split expected");
+        };
+        assert!(
+            (ratio - 0.7).abs() < 1e-6,
+            "content share applies to the content side"
+        );
+    }
+
+    #[test]
+    fn rearranging_removes_the_pane_before_resolving_the_anchor() {
+        let layout = sample_layout();
+        let moved = rearranged_tree(
+            layout.root(),
+            pane(4),
+            DockAnchor::Pane(pane(1)),
+            DockSide::Top,
+            0.5,
+        )
+        .expect("rearrange succeeds");
+        assert_eq!(
+            moved,
+            Node::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.3,
+                first: Box::new(vertical_pair(4, 1, 0.5)),
+                second: Box::new(Node::Split {
+                    direction: Direction::Vertical,
+                    ratio: 0.6,
+                    first: Box::new(Node::Pane(pane(2))),
+                    second: Box::new(Node::Pane(pane(3))),
+                }),
+            },
+            "pane 3 takes pane 4's cells; pane 4 lands above pane 1"
+        );
+        let to_root = rearranged_tree(
+            layout.root(),
+            pane(1),
+            DockAnchor::Root,
+            DockSide::Bottom,
+            0.5,
+        )
+        .expect("rearrange to the outer edge succeeds");
+        assert_eq!(
+            node_pane_ids(&to_root),
+            [pane(2), pane(3), pane(4), pane(1)]
+        );
+        for (tree, target, anchor) in [
+            (layout.root().clone(), pane(2), DockAnchor::Pane(pane(2))),
+            (Node::Pane(pane(1)), pane(1), DockAnchor::Root),
+            (layout.root().clone(), pane(99), DockAnchor::Root),
+        ] {
+            assert!(rearranged_tree(&tree, target, anchor, DockSide::Left, 0.5).is_none());
+        }
+    }
+
+    #[test]
+    fn replacing_the_tree_keeps_valid_focus_history_only() {
+        let mut layout = sample_layout();
+        layout.focus_pane(pane(4));
+        let without_two = tree_without(layout.root(), pane(2)).expect("pane 2 removable");
+        assert!(!layout.replace_tree(without_two.clone(), pane(2)));
+        assert!(layout.replace_tree(without_two, pane(4)));
+        assert_eq!(layout.focused(), pane(4));
+        assert_eq!(layout.prev_focus, None, "history named a removed pane");
+
+        let mut layout = sample_layout();
+        layout.focus_pane(pane(4));
+        let docked = docked_tree(
+            layout.root(),
+            DockAnchor::Root,
+            &Node::Pane(pane(10)),
+            DockSide::Right,
+            0.5,
+        )
+        .expect("dock succeeds");
+        assert!(layout.replace_tree(docked, pane(10)));
+        assert_eq!(layout.focused(), pane(10));
+        assert!(layout.close_focused());
+        assert_eq!(
+            layout.focused(),
+            pane(4),
+            "closing returns to the pane focus came from"
+        );
+    }
+
+    #[test]
+    fn focus_after_removing_matches_close_focused() {
+        for (focus, remove) in [(4, 4), (4, 1), (2, 2)] {
+            let mut layout = sample_layout();
+            layout.focus_pane(pane(focus));
+            let predicted = layout.focus_after_removing(pane(remove));
+            assert!(layout.close_pane(pane(remove)));
+            assert_eq!(predicted, Some(layout.focused()));
+        }
     }
 
     #[test]

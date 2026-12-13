@@ -165,6 +165,12 @@ pub struct App {
     pub(crate) render_dirty: Arc<crate::render_signal::RenderSignal>,
     pub(crate) full_redraw_pending: bool,
     pub(crate) overlay_panes: HashMap<crate::layout::PaneId, OverlayPaneState>,
+    /// Recent committed `layout.dock` results by request key (bounded, per server process).
+    dock_receipts: api::DockReceipts,
+    /// Set when a committed dock removed its source tab because all of its content moved:
+    /// (removed tab id, tab now holding that content). The server takes it after the request so
+    /// state attached to the removed tab, like a popup's owner, follows the content.
+    pub(crate) dock_absorbed_tab: Option<(String, String)>,
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
@@ -686,6 +692,8 @@ impl App {
             render_dirty,
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
+            dock_receipts: api::DockReceipts::default(),
+            dock_absorbed_tab: None,
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,

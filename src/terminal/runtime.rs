@@ -601,6 +601,11 @@ impl TerminalRuntime {
     pub(crate) fn content_seq(&self) -> u64 {
         self.0.content_seq()
     }
+
+    /// Process-unique runtime identity; a respawned terminal gets a new one.
+    pub(crate) fn instance(&self) -> u64 {
+        self.0.instance()
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    overview_mode: OverviewMode,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -28,7 +29,8 @@ pub(crate) fn render_tab_bar(
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
-    let content = tab_bar_content_area(snapshot, area);
+    let overview_toggle = overview_toggle_area(snapshot, area, config.mouse_capture);
+    let content = tab_bar_content_area(snapshot, area, overview_toggle);
     let mouse_chrome = config.mouse_capture;
     let new_tab_width = if mouse_chrome { NEW_TAB_WIDTH } else { 0 };
     let desired_total = desired_widths
@@ -221,6 +223,35 @@ pub(crate) fn render_tab_bar(
         }
     }
     render_tab_bar_status(buffer, area, snapshot, palette);
+    if let Some(toggle) = overview_toggle {
+        crate::client::shell::terminal_overview::render_overview_toggle(
+            buffer,
+            toggle,
+            overview_mode,
+            palette,
+            hits,
+        );
+    }
+}
+
+/// The Full/Compact control sits left of the status segments when the strip keeps its minimum.
+fn overview_toggle_area(snapshot: &ClientShellSnapshot, area: Rect, mouse: bool) -> Option<Rect> {
+    use crate::client::shell::terminal_overview::OVERVIEW_TOGGLE_WIDTH;
+
+    if !mouse {
+        return None;
+    }
+    let right = tab_bar_status_area(snapshot, area)
+        .map_or(area.right(), |status| status.x.saturating_sub(1));
+    let available = right.saturating_sub(area.x);
+    (available > MIN_TAB_STRIP_WIDTH + OVERVIEW_TOGGLE_WIDTH).then(|| {
+        Rect::new(
+            right.saturating_sub(OVERVIEW_TOGGLE_WIDTH),
+            area.y,
+            OVERVIEW_TOGGLE_WIDTH,
+            1,
+        )
+    })
 }
 
 pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
@@ -244,10 +275,15 @@ fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rec
         .then(|| Rect::new(area.right().saturating_sub(width), area.y, width, 1))
 }
 
-fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
+fn tab_bar_content_area(
+    snapshot: &ClientShellSnapshot,
+    area: Rect,
+    overview_toggle: Option<Rect>,
+) -> Rect {
     let reserved = tab_bar_status_area(snapshot, area)
         .map(|status| status.width.saturating_add(1))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .saturating_add(overview_toggle.map_or(0, |toggle| toggle.width.saturating_add(1)));
     Rect {
         width: area.width.saturating_sub(reserved),
         ..area

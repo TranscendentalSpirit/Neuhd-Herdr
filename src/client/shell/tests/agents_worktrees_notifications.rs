@@ -326,6 +326,7 @@ fn workspace_click_waits_for_release_and_drag_reorders_by_stable_id() {
         Some(ClientChromeDrag::Workspace {
             ref source_workspace_id,
             target: Some((None, _)),
+            ..
         }) if source_workspace_id == "ws_1"
     ));
     let frame = state.compose(106, 24).expect("workspace drop indicator");

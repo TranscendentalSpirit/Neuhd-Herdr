@@ -900,6 +900,107 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
     shutdown_test_runtimes(&mut server);
 }
 
+#[tokio::test]
+async fn excerpt_polls_answer_inline_without_claiming_the_foreground() {
+    let mut server = test_headless_server();
+    let workspace = crate::workspace::Workspace::test_new("endpoint");
+    let pane_id = workspace.tabs[0].root_pane;
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(0);
+    let public_pane = server
+        .app
+        .public_pane_id(0, pane_id)
+        .expect("public pane id");
+    let mut control = Vec::new();
+    for client_id in [41, 43] {
+        let (writer, control_rx, _render_rx) = test_client_writer();
+        assert!(
+            server.handle_server_event(ServerEvent::ClientShellConnected {
+                surface_reuse: false,
+                surface_delta: false,
+                surface_scroll: false,
+                client_id,
+                surface_cols: 80,
+                surface_rows: 23,
+                cell_width_px: 0,
+                cell_height_px: 0,
+                pixel_mouse: false,
+                direct_graphics: false,
+                endpoint_keybindings: false,
+                mouse_capture: false,
+                surface_active: true,
+                writer,
+            })
+        );
+        control.push(control_rx);
+    }
+    server.foreground_client_id = Some(41);
+    let background_control = &control[1];
+    let boot_id = server.client_shell_boot_id.clone();
+
+    let changed = server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+        client_id: 43,
+        boot_id: boot_id.clone(),
+        request: Box::new(api::schema::Request {
+            id: "client-shell:poll".into(),
+            method: api::schema::Method::PaneExcerpts(api::schema::PaneExcerptsParams {
+                pane_ids: vec![public_pane],
+                lines: 4,
+                format: api::schema::ReadFormat::Ansi,
+                known: Vec::new(),
+            }),
+        }),
+    });
+
+    assert!(!changed, "a read requests no render");
+    assert_eq!(server.foreground_client_id, Some(41));
+    assert!(!server.clients[&43].shell_endpoint_command_in_flight);
+    // Answered on the server loop: the response reaches the client without the response
+    // thread's server-event round trip, and no command lease was taken.
+    let (response_boot_id, request_id, final_chunk, data) = loop {
+        let message = read_server_message(
+            background_control
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("inline excerpt response"),
+        );
+        if let ServerMessage::ClientShellEndpointResponseChunk {
+            boot_id,
+            request_id,
+            final_chunk,
+            data,
+        } = message
+        {
+            break (boot_id, request_id, final_chunk, data);
+        }
+    };
+    assert_eq!(
+        (response_boot_id.as_str(), request_id.as_str(), final_chunk),
+        (boot_id.as_str(), "client-shell:poll", true)
+    );
+    let response =
+        serde_json::from_slice::<api::schema::SuccessResponse>(&data).expect("success response");
+    assert_eq!(response.id, "client-shell:poll");
+    assert!(matches!(
+        response.result,
+        api::schema::ResponseResult::PaneExcerpts { .. }
+    ));
+
+    // The lease stays free for the user's next command on the same connection, and that
+    // command, unlike the poll, does bring the connection to the foreground.
+    server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+        client_id: 43,
+        boot_id,
+        request: Box::new(api::schema::Request {
+            id: "client-shell:command".into(),
+            method: api::schema::Method::IntegrationList(api::schema::EmptyParams::default()),
+        }),
+    });
+    assert!(server.clients[&43].shell_endpoint_command_in_flight);
+    assert_eq!(server.foreground_client_id, Some(43));
+    shutdown_test_runtimes(&mut server);
+}
+
 #[test]
 fn terminal_client_endpoint_request_error_removes_client() {
     let mut server = test_headless_server();
@@ -1388,6 +1489,62 @@ async fn popup_synchronized_output_waits_for_complete_frame() {
         .popup
         .as_ref()
         .is_some_and(|popup| frame_text(&popup.frame).contains("POPUP_COMPLETE")));
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn a_popup_follows_its_tab_when_a_dock_moves_the_whole_tab() {
+    let mut server = test_headless_server();
+    let mut alpha = crate::workspace::Workspace::test_new("alpha");
+    let logs = alpha.test_add_tab(Some("logs"));
+    let beta = crate::workspace::Workspace::test_new("beta");
+    let beta_root = beta.tabs[0].root_pane;
+    server.app.state.workspaces = vec![alpha, beta];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(0);
+    let popup_runtime = crate::terminal::TerminalRuntime::test_with_screen_bytes(40, 12, b"POPUP");
+    server.app.install_test_popup_runtime(popup_runtime);
+    let logs_tab = server.app.public_tab_id(0, logs).expect("logs tab id");
+    let beta_tab = server.app.public_tab_id(1, 0).expect("beta tab id");
+    let target = server
+        .app
+        .public_pane_id(1, beta_root)
+        .expect("beta pane id");
+    server.popup_owner_tab_id = Some(logs_tab.clone());
+
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "dock".into(),
+            method: api::schema::Method::LayoutDock(api::schema::LayoutDockParams {
+                source: api::schema::DockSource::Tab { tab_id: logs_tab },
+                target: api::schema::DockTarget::Pane { pane_id: target },
+                edge: Some(api::schema::DockEdge::Right),
+                ratio: None,
+                area: Some(api::schema::DockArea {
+                    width: 120,
+                    height: 40,
+                }),
+                dry_run: false,
+                expected: None,
+                request_key: None,
+                focus: true,
+            }),
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+
+    let response = response_rx.recv().expect("dock response");
+    assert!(response.contains("\"changed\":true"), "{response}");
+    assert!(
+        server.app.state.popup_pane.is_some(),
+        "the popup is not closed with the tab its content left"
+    );
+    assert_eq!(
+        server.popup_owner_tab_id.as_deref(),
+        Some(beta_tab.as_str())
+    );
     shutdown_test_runtimes(&mut server);
 }
 

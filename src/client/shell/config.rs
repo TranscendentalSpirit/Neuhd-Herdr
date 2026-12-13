@@ -61,6 +61,13 @@ impl ClientShellState {
                 .then_some(self.config.agent_panel_sort),
             collapsed_groups,
             remote_collapsed_groups,
+            terminal_overview: self
+                .terminal_overview
+                .manual
+                .then(|| self.terminal_overview.options.to_preferences()),
+            space_groups: self.space_groups_for(&ClientEndpointId::Local).to_vec(),
+            remote_space_groups: self.space_groups.remote_preferences(),
+            pane_menu: (!self.pane_menu.is_empty()).then(|| self.pane_menu.clone()),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);

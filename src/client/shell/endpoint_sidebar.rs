@@ -192,6 +192,7 @@ pub(super) fn render_collapsed(
                 workspace_id: workspace.workspace_id.clone(),
                 indented: false,
                 group_toggle: None,
+                space_group: None,
             });
             y = y.saturating_add(1);
         }
@@ -249,10 +250,13 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
+    let (content_area, gutter) =
+        super::sidebar_resize::expanded_sidebar_content(area, state.sidebar_grips.enabled);
+    hits.sidebar_resize_gutter = gutter;
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split);
     put_text(
         buffer,
         workspace_area.x,
@@ -268,6 +272,10 @@ pub(super) fn render_expanded(
 
     enum Row {
         Endpoint(usize),
+        Group {
+            endpoint: usize,
+            row: super::space_groups::GroupRow,
+        },
         Workspace {
             endpoint: usize,
             entry: WorkspaceEntry,
@@ -282,13 +290,29 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
+            let peeked = if &endpoint.endpoint_id == state.active_endpoint_id {
+                state.space_groups.peeked
+            } else {
+                &[]
+            };
             rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
+                super::space_groups::space_rows(
+                    snapshot,
+                    collapsed_groups,
+                    state.space_groups.groups_for(&endpoint.endpoint_id),
+                    peeked,
+                )
+                .into_iter()
+                .map(|row| match row {
+                    super::space_groups::SpaceRow::Group(row) => Row::Group {
+                        endpoint: endpoint_index,
+                        row,
+                    },
+                    super::space_groups::SpaceRow::Space(entry) => Row::Workspace {
                         endpoint: endpoint_index,
                         entry,
-                    }),
+                    },
+                }),
             );
         }
     }
@@ -305,6 +329,12 @@ pub(super) fn render_expanded(
         .iter()
         .map(|row| match row {
             Row::Endpoint(_) => 1,
+            Row::Group { endpoint, row } => super::space_groups::group_row_height(
+                state
+                    .space_groups
+                    .groups_for(&state.endpoints[*endpoint].endpoint_id)
+                    .get(row.group),
+            ),
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
@@ -345,6 +375,13 @@ pub(super) fn render_expanded(
                     entry,
                 }),
             ) if endpoint == next_endpoint => u16::from(!entry.indented) * config.spaces.row_gap,
+            (
+                Row::Workspace { endpoint, .. } | Row::Group { endpoint, .. },
+                Some(Row::Group {
+                    endpoint: next_endpoint,
+                    ..
+                }),
+            ) if endpoint == next_endpoint => config.spaces.row_gap,
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -372,7 +409,7 @@ pub(super) fn render_expanded(
                         }
                     })
             }
-            Row::Endpoint(_) => false,
+            Row::Endpoint(_) | Row::Group { .. } => false,
         });
         if let Some(selected_row) = selected_row {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
@@ -432,6 +469,51 @@ pub(super) fn render_expanded(
                     .saturating_add(1)
                     .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
             }
+            Row::Group { endpoint, row } => {
+                if y >= body.bottom() {
+                    break;
+                }
+                let endpoint = &state.endpoints[*endpoint];
+                let groups = state.space_groups.groups_for(&endpoint.endpoint_id);
+                let Some(group) = groups.get(row.group) else {
+                    continue;
+                };
+                // The divider rows sit above the header; a short body drops them first.
+                let height =
+                    super::space_groups::group_row_height(Some(group)).min(body.height.max(1));
+                if y.saturating_add(height) > body.bottom() {
+                    break;
+                }
+                let (section, rect) =
+                    super::space_groups::split_group_row(body.x, y, content_width, height);
+                let offline = endpoint.status != ClientEndpointStatus::Online;
+                super::space_groups::render_group_section(
+                    buffer,
+                    super::space_groups::nested_rect(section, true),
+                    group,
+                    offline,
+                    palette,
+                );
+                super::space_groups::render_group_header(
+                    buffer,
+                    super::space_groups::nested_rect(rect, true),
+                    group,
+                    row,
+                    state
+                        .space_groups
+                        .header_look(&endpoint.endpoint_id, &group.id, offline),
+                    config.status_indicators,
+                    palette,
+                );
+                hits.space_groups.push(super::space_groups::SpaceGroupHit {
+                    rect,
+                    endpoint_id: endpoint.endpoint_id.clone(),
+                    group_id: group.id.clone(),
+                });
+                y = y
+                    .saturating_add(height)
+                    .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
+            }
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let Some(snapshot) = endpoint.snapshot.as_deref() else {
@@ -458,11 +540,14 @@ pub(super) fn render_expanded(
                     break;
                 }
                 let rect = Rect::new(body.x, y, content_width, height);
-                let nested = Rect::new(
-                    rect.x.saturating_add(2),
-                    rect.y,
-                    rect.width.saturating_sub(2),
-                    rect.height,
+                let nested = super::space_groups::nested_rect(
+                    Rect::new(
+                        rect.x.saturating_add(2),
+                        rect.y,
+                        rect.width.saturating_sub(2),
+                        rect.height,
+                    ),
+                    entry.space_group.is_some(),
                 );
                 let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
                 let selected = state.selected_workspace_id.is_some_and(|target| {
@@ -503,6 +588,15 @@ pub(super) fn render_expanded(
                     workspace_id: workspace.workspace_id.clone(),
                     indented: entry.indented,
                     group_toggle,
+                    space_group: entry
+                        .space_group
+                        .and_then(|index| {
+                            state
+                                .space_groups
+                                .groups_for(&endpoint.endpoint_id)
+                                .get(index)
+                        })
+                        .map(|group| group.id.clone()),
                 });
                 y = y
                     .saturating_add(height)
@@ -514,6 +608,23 @@ pub(super) fn render_expanded(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+    }
+    if let Some(row) = state
+        .workspace_drop_indicator_row
+        .filter(|row| *row >= body.y.saturating_sub(1) && *row < body.bottom())
+    {
+        // Spaces sit two columns inside their machine row.
+        let indent = 2u16
+            .saturating_add(state.space_groups.indicator_indent())
+            .min(body.width);
+        put_text(
+            buffer,
+            body.x.saturating_add(indent),
+            row,
+            content_width.saturating_sub(indent),
+            &"─".repeat(content_width.saturating_sub(indent) as usize),
+            Style::default().fg(palette.accent),
+        );
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
@@ -563,10 +674,18 @@ pub(super) fn render_expanded(
         state.agent_scroll,
         hits,
     );
+    super::sidebar_resize::render_sidebar_grips(
+        buffer,
+        area,
+        gutter,
+        hits.sidebar_section_divider,
+        state.sidebar_grips,
+        palette,
+    );
     hits.sidebar_toggle = Rect::new(
-        area.right().saturating_sub(2),
+        content_area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),
-        u16::from(area.width > 1),
+        u16::from(content_area.width > 1),
         u16::from(area.height > 0),
     );
     put_text(

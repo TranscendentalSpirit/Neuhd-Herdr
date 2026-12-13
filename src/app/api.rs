@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 mod agent_view;
 mod agents;
+mod docking;
 mod env;
+mod excerpts;
 mod integrations;
 mod layouts;
 mod panes;
@@ -15,6 +17,7 @@ mod worktrees;
 
 use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKind};
 use crate::events::AppEvent;
+pub(super) use docking::DockReceipts;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
 #[cfg(windows)]
@@ -1189,6 +1192,8 @@ impl App {
             }
             Method::PaneRename(params) => return self.handle_pane_rename(request.id, params),
             Method::PaneRead(params) => return self.handle_pane_read(request.id, params),
+            Method::PaneExcerpts(params) => return self.handle_pane_excerpts(request.id, params),
+            Method::LayoutDock(params) => return self.handle_layout_dock(request.id, params),
             Method::PaneReportAgent(params) => {
                 return self.handle_pane_report_agent(request.id, params);
             }

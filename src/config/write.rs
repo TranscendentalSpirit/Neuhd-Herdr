@@ -4,6 +4,7 @@ pub(crate) enum ConfigEdit<'a> {
     StatusIndicators(super::StatusIndicatorStyle),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
+    SidebarWidthBounds { min: u16, max: u16 },
 }
 
 impl ConfigEdit<'_> {
@@ -13,6 +14,7 @@ impl ConfigEdit<'_> {
             Self::StatusIndicators(_) => "status indicators",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
+            Self::SidebarWidthBounds { .. } => "sidebar width limits",
         }
     }
 
@@ -41,6 +43,15 @@ impl ConfigEdit<'_> {
                 };
                 let content = super::upsert_section_value(content, "ui.toast", "delivery", value);
                 super::remove_section_key(&content, "ui.toast", "enabled")
+            }
+            Self::SidebarWidthBounds { min, max } => {
+                let content = super::upsert_section_value(
+                    content,
+                    "ui",
+                    "sidebar_min_width",
+                    &min.to_string(),
+                );
+                super::upsert_section_value(&content, "ui", "sidebar_max_width", &max.to_string())
             }
         }
     }

@@ -258,6 +258,11 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
+                    if self.dock.gesture.is_some() && self.overlay.is_none() {
+                        self.route_dock_text(&text, &mut outcome);
+                        self.reconcile_input_source();
+                        continue;
+                    }
                     if self.prepare_committed_text(&text, &mut outcome) {
                         self.reconcile_input_source();
                         continue;
@@ -271,6 +276,11 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && self.overview_presenting()
+                        {
+                            self.route_overview_text(&text, &mut outcome);
                         } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
@@ -291,6 +301,11 @@ impl ClientShellState {
                         self.reconcile_input_source();
                         continue;
                     }
+                    if self.dock.gesture.is_some() && self.overlay.is_none() {
+                        // Pasting never reaches a terminal mid-gesture.
+                        self.reconcile_input_source();
+                        continue;
+                    }
                     if self.prepare_committed_text(&text, &mut outcome) {
                         self.reconcile_input_source();
                         continue;
@@ -304,6 +319,11 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
+                        } else if self.overlay.is_none()
+                            && self.mode == ClientShellMode::Terminal
+                            && self.overview_presenting()
+                        {
+                            self.reject_overview_input(&mut outcome);
                         } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
@@ -326,6 +346,14 @@ impl ClientShellState {
                 }
                 RawInputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
+                    // Losing focus loses pointer capture: restore the pre-gesture sidebar size.
+                    self.cancel_sidebar_resize(std::time::Instant::now(), Some(&mut outcome));
+                    if self.sidebar_sizing.hover.take().is_some() {
+                        outcome.repaint = true;
+                    }
+                    // Without focus the drag's release cannot be trusted: nothing moves.
+                    self.cancel_dock(false, &mut outcome);
+                    outcome.repaint |= self.clear_dock_hover();
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
                     outcome
@@ -612,6 +640,24 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> Option<ClientInputTarget> {
+        if key.code == KeyCode::Esc && self.overlay.is_none() && self.isolated_pane.take().is_some()
+        {
+            outcome.repaint = true;
+            return None;
+        }
+        if key.code == KeyCode::Esc
+            && self.cancel_sidebar_resize(std::time::Instant::now(), Some(outcome))
+        {
+            return None;
+        }
+        // A live dock gesture owns the keyboard until it ends; nothing reaches a terminal.
+        if self.dock.gesture.is_some() && self.overlay.is_none() && self.popup_terminal_id.is_none()
+        {
+            if !matches!(key.code, KeyCode::Modifier(_)) {
+                self.route_dock_key(key, outcome);
+            }
+            return None;
+        }
         if self.handle_modal_paste_shortcut_with(key, outcome, crate::platform::read_clipboard_text)
         {
             return None;
@@ -681,6 +727,10 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                if self.overview_presenting() {
+                    self.route_overview_key(key, outcome);
+                    return None;
+                }
                 self.focused_pane_id().map(ClientInputTarget::Pane)
             }
             ClientShellMode::Prefix => {
@@ -694,6 +744,10 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    if self.overview_presenting() {
+                        self.reject_overview_input(outcome);
+                        return None;
+                    }
                     return self.focused_pane_id().map(ClientInputTarget::Pane);
                 }
                 if key.code == KeyCode::Esc {

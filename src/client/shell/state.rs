@@ -100,7 +100,10 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// The separator column of the expanded sidebar.
     pub(super) sidebar_divider: Rect,
+    /// The two-column width-grip gutter inside the sidebar at the separator.
+    pub(super) sidebar_resize_gutter: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
@@ -138,6 +141,19 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_scrollbar: Rect,
     pub(super) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) release_notes_max_scroll: usize,
+    /// Full/Compact segments in the tab bar.
+    pub(super) overview_toggle: Vec<(Rect, OverviewMode)>,
+    /// Compact toolbar buttons.
+    pub(super) overview_toolbar: Vec<(Rect, OverviewToolbarAction)>,
+    /// Visible Compact cards.
+    pub(super) overview_cards: Vec<OverviewCardHit>,
+    /// The Compact card viewport (below its toolbar).
+    pub(super) overview_area: Rect,
+    /// Pane grips that start a dock drag, each with the index of its pane in `panes`. An index
+    /// rather than a cloned id keeps grip drawing free of per-pane allocation.
+    pub(super) dock_grips: Vec<(Rect, usize)>,
+    /// Named sidebar group headers, in display order.
+    pub(super) space_groups: Vec<super::space_groups::SpaceGroupHit>,
 }
 
 #[derive(Clone)]
@@ -187,8 +203,8 @@ pub(super) struct ClientTabPress {
 }
 
 pub(super) enum ClientChromeDrag {
-    SidebarWidth,
-    SidebarSection,
+    SidebarWidth(SidebarWidthDrag),
+    SidebarSection(SidebarSectionDrag),
     WorkspaceScrollbar {
         grab_row_offset: u16,
     },
@@ -215,6 +231,8 @@ pub(super) enum ClientChromeDrag {
     Workspace {
         source_workspace_id: String,
         target: Option<(Option<String>, u16)>,
+        /// What the drop does to named sidebar groups; set only when the endpoint has groups.
+        group: Option<super::space_groups::SpaceGroupDrop>,
     },
     PaneSplit {
         hit: PaneSplitHit,
@@ -237,6 +255,8 @@ pub(super) struct WorkspaceHit {
     pub(super) workspace_id: String,
     pub(super) indented: bool,
     pub(super) group_toggle: Option<(Rect, String)>,
+    /// The named sidebar group this row is shown in, if any.
+    pub(super) space_group: Option<String>,
 }
 
 #[derive(Debug)]
@@ -315,6 +335,66 @@ pub(super) enum ClientRenameTarget {
     Pane {
         pane_id: String,
     },
+    SidebarWidth {
+        min: u16,
+        max: u16,
+        error: Option<String>,
+    },
+    SidebarBound {
+        bound: SidebarBound,
+        min: u16,
+        max: u16,
+        error: Option<String>,
+    },
+    OverviewLines {
+        error: Option<String>,
+    },
+    /// Names a new sidebar group that will hold `workspace_id`.
+    NewSpaceGroup {
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+    },
+    SpaceGroup {
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+    },
+    /// Labels the divider above a group; empty text keeps a plain line.
+    SpaceGroupSection {
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+    },
+}
+
+impl ClientRenameTarget {
+    /// Inline hint or validation message shown under the input, if this target has one.
+    pub(super) fn input_hint(&self) -> Option<String> {
+        match self {
+            Self::SidebarWidth { min, max, error } => Some(
+                error
+                    .clone()
+                    .unwrap_or_else(|| format!("{min}–{max} columns · ↵ applies")),
+            ),
+            Self::SidebarBound { error, .. } => Some(
+                error
+                    .clone()
+                    .unwrap_or_else(|| "saved to the config file · ↵ applies".to_owned()),
+            ),
+            Self::OverviewLines { error } => Some(error.clone().unwrap_or_else(|| {
+                format!(
+                    "terminal rows per Compact card, 1–{} · ↵ applies",
+                    super::terminal_overview::OVERVIEW_MAX_LINES
+                )
+            })),
+            Self::NewSpaceGroup { .. } => {
+                Some("organizes the sidebar only · ↵ creates the group".to_owned())
+            }
+            Self::SpaceGroup { .. } => Some("spaces keep running · ↵ renames".to_owned()),
+            Self::SpaceGroupSection { .. } => {
+                Some("label above a line · empty for a plain line · ↵ saves".to_owned())
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -388,6 +468,9 @@ pub(super) enum ClientSettingsSection {
     Sound,
     Toast,
     Integrations,
+    Sidebar,
+    View,
+    PaneMenu,
 }
 
 impl ClientSettingsSection {
@@ -397,6 +480,9 @@ impl ClientSettingsSection {
         Self::Sound,
         Self::Toast,
         Self::Integrations,
+        Self::Sidebar,
+        Self::View,
+        Self::PaneMenu,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -406,6 +492,9 @@ impl ClientSettingsSection {
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
+            Self::Sidebar => "sidebar",
+            Self::View => "view",
+            Self::PaneMenu => "pane menu",
         }
     }
 }
@@ -420,6 +509,13 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) integration_messages: Vec<String>,
     pub(super) loading_integrations: bool,
     pub(super) installing_integrations: bool,
+    /// Result of the last section action, shown inline (for example a sizing limit).
+    pub(super) notice: Option<String>,
+    /// Current sidebar width, limits, and applicability, refreshed by sidebar actions.
+    /// Status line of action sections (sidebar size, view).
+    pub(super) section_status: String,
+    /// Pane right-click menu visibility shown by the pane menu section.
+    pub(super) pane_menu: PaneMenuVisibility,
 }
 
 #[derive(Debug)]
@@ -523,8 +619,54 @@ pub(super) enum ClientContextMenuAction {
     SplitRight,
     SplitDown,
     Zoom,
+    FocusPane,
+    ToggleTitleEmphasis,
+    SetPaneTitleColor(Option<super::space_groups::SpaceGroupColor>),
     ToggleRightClickPassthrough,
     ClosePane,
+    SidebarNarrower,
+    SidebarWider,
+    SidebarSetWidth,
+    SidebarReset,
+    SidebarMoreSpaces,
+    SidebarMoreAgents,
+    SidebarResetSplit,
+    SidebarCollapse,
+    SidebarSettings,
+    OverviewExpand,
+    OverviewLines(u16),
+    OverviewCustomLines,
+    OverviewFewerLines,
+    OverviewMoreLines,
+    OverviewToggleScope,
+    OverviewToggleDensity,
+    OverviewFullView,
+    DockPane,
+    MovePaneToNewTab,
+    MovePaneToNewSpace,
+    DockTab,
+    MoveTabToNewSpace,
+    DockActiveView,
+    MoveToSpaceGroupMenu,
+    RemoveFromSpaceGroup,
+    MoveSpaceUp,
+    MoveSpaceDown,
+    MoveToSpaceGroup(usize),
+    NewSpaceGroup,
+    RenameSpaceGroup,
+    ToggleSpaceGroup,
+    MoveSpaceGroupUp,
+    MoveSpaceGroupDown,
+    DissolveSpaceGroup,
+    /// Opens the named header color choices for a group.
+    SpaceGroupColorMenu,
+    /// A preset header color, or `None` for the theme default.
+    SetSpaceGroupColor(Option<super::space_groups::SpaceGroupColor>),
+    /// Adds or edits the decorative divider above a group.
+    EditSpaceGroupSection,
+    RemoveSpaceGroupSection,
+    /// Opens the pane menu settings; offered when every pane menu entry is hidden.
+    PaneMenuSettings,
 }
 
 #[derive(Debug)]
@@ -536,10 +678,19 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// The server can dock: offer "Dock active view…".
+        dock: bool,
+        /// The named sidebar group the space is shown in.
+        space_group: Option<String>,
+        /// The space has a neighbor above / below within its group or the root.
+        can_move_up: bool,
+        can_move_down: bool,
     },
     Tab {
         tab_id: String,
         workspace_id: String,
+        /// The server can dock: offer docking the tab.
+        dock: bool,
     },
     Pane {
         pane_id: String,
@@ -547,6 +698,46 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+        /// The server can dock: offer docking the pane.
+        dock: bool,
+        /// Panes in this pane's tab; a lone pane cannot become its own new tab.
+        tab_pane_count: usize,
+        /// Entries the user chose to show, captured when the menu opened.
+        visibility: PaneMenuVisibility,
+    },
+    PaneTitle {
+        pane_id: String,
+    },
+    /// Sizing controls opened from a sidebar resize grip.
+    Sidebar,
+    /// Row-count presets opened from the Compact toolbar.
+    OverviewLines,
+    /// Actions for one Compact card.
+    OverviewCard {
+        pane_id: String,
+        scope: OverviewScope,
+        density: OverviewDensity,
+    },
+    /// Actions for one named sidebar group header.
+    SpaceGroup {
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+        collapsed: bool,
+        /// The group draws a divider above its header.
+        has_section: bool,
+        first: bool,
+        last: bool,
+    },
+    /// Destinations for "Move to group…": `choices` holds (group id, name).
+    SpaceGroupPicker {
+        workspace_id: String,
+        choices: Vec<(String, String)>,
+    },
+    /// Header color presets for one group; `current` is marked.
+    SpaceGroupColorPicker {
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+        current: Option<super::space_groups::SpaceGroupColor>,
     },
 }
 
@@ -559,8 +750,11 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
+    /// Section the entry is drawn under. A section label is drawn before the first entry of
+    /// each group; labels are never selectable and do not shift item indices.
+    pub(super) group: Option<PaneMenuGroup>,
 }
 
 #[derive(Debug)]
@@ -673,6 +867,18 @@ pub(super) enum PendingEndpointKind {
         repeat: bool,
         generation: u64,
         session_generation: u64,
+    },
+    /// One bounded Compact excerpt batch; at most one is in flight per endpoint boot.
+    OverviewExcerpts {
+        lines: u16,
+    },
+    /// A docking preview (`layout.dock` dry run) for one gesture target.
+    DockPlan {
+        key: String,
+    },
+    /// A docking commit; its outcome is reported as a docking hint, not a notice.
+    DockCommit {
+        label: String,
     },
 }
 
@@ -876,7 +1082,15 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
-    pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
+    pub(super) sidebar_sizing: SidebarSizing,
+    pub(super) terminal_overview: TerminalOverview,
+    pub(super) dock: DockState,
+    pub(super) space_groups: SpaceGroupsState,
+    /// Pane right-click menu visibility, persisted with the chrome preferences.
+    pub(super) pane_menu: preferences::ClientPaneMenuPreferences,
+    pub(super) isolated_pane: Option<(ClientEndpointId, String)>,
+    pub(super) pane_title_styles:
+        HashMap<ClientEndpointId, HashMap<String, super::pane_presentation::TitleStyle>>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -990,6 +1204,8 @@ pub(super) struct WorkspaceEntry {
     pub(super) index: usize,
     pub(super) indented: bool,
     pub(super) last_child: bool,
+    /// Index of the named sidebar group this entry is nested under.
+    pub(super) space_group: Option<usize>,
 }
 
 impl ClientShellState {
@@ -1019,6 +1235,9 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        let terminal_overview =
+            TerminalOverview::from_preferences(preferences.terminal_overview.as_ref());
+        let pane_menu = preferences.pane_menu.clone().unwrap_or_default();
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1050,7 +1269,16 @@ impl ClientShellState {
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
-            last_sidebar_divider_click: None,
+            sidebar_sizing: SidebarSizing::default(),
+            terminal_overview,
+            isolated_pane: None,
+            pane_title_styles: HashMap::new(),
+            dock: DockState::default(),
+            space_groups: SpaceGroupsState::from_preferences(
+                preferences.space_groups,
+                preferences.remote_space_groups,
+            ),
+            pane_menu,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
@@ -1187,16 +1415,36 @@ impl ClientShellState {
         &self,
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
+        self.navigation_sidebar_rows(snapshot)
+            .into_iter()
+            .filter_map(|row| match row {
+                super::space_groups::SpaceRow::Space(entry) => Some(entry),
+                super::space_groups::SpaceRow::Group(_) => None,
+            })
+            .collect()
+    }
+
+    /// The active endpoint's space rows in sidebar order, which digit shortcuts and
+    /// next/previous follow. Named groups apply only in the expanded single-machine sidebar,
+    /// which prints no numbers. The rail and the machines sidebar print shared-order numbers,
+    /// and the mobile switcher keeps shared order, so those keep shared order here too.
+    pub(super) fn navigation_sidebar_rows(
+        &self,
+        snapshot: &ClientShellSnapshot,
+    ) -> Vec<super::space_groups::SpaceRow> {
         let empty_collapsed_groups = HashSet::new();
         if self.mobile_layout_active() {
-            render::workspace_entries(snapshot, &empty_collapsed_groups)
-        } else {
-            render::workspace_entries(
-                snapshot,
-                self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups),
-            )
+            return super::space_groups::space_rows(snapshot, &empty_collapsed_groups, &[], &[]);
         }
+        let collapsed_groups = self
+            .collapsed_groups_for_endpoint(&self.active_endpoint_id)
+            .unwrap_or(&empty_collapsed_groups);
+        let groups = if self.sidebar_collapsed || self.multi_endpoint_active() {
+            &[][..]
+        } else {
+            self.space_groups_for(&self.active_endpoint_id)
+        };
+        super::space_groups::space_rows(snapshot, collapsed_groups, groups, &[])
     }
 
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
@@ -1208,10 +1456,14 @@ impl ClientShellState {
         {
             return;
         }
+        // Scrolling counts sidebar rows, group headers included.
         let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
+            self.navigation_sidebar_rows(snapshot)
                 .iter()
-                .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
+                .position(|row| {
+                    matches!(row, super::space_groups::SpaceRow::Space(entry)
+                        if snapshot.workspaces[entry.index].workspace_id == workspace_id)
+                })
         });
         if let Some(target) = target {
             self.workspace_scroll = target.min(self.hits.workspace_max_scroll);
@@ -1242,7 +1494,7 @@ impl ClientShellState {
         self.pending_pane_surface = None;
         self.input_leases = ClientInputLeases::default();
         self.popup_terminal_id = None;
-        self.chrome_drag = None;
+        self.abandon_chrome_drag();
         self.workspace_press = None;
         self.tab_press = None;
         self.workspace_scroll = 0;
@@ -1258,6 +1510,7 @@ impl ClientShellState {
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
         self.pending_requests.clear();
+        self.terminal_overview.reset_endpoint_data();
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
         self.pane_scroll_targets.clear();
@@ -1559,7 +1812,7 @@ impl ClientShellState {
                 ) =>
                 {
                     self.overlay = None;
-                    self.chrome_drag = None;
+                    self.abandon_chrome_drag();
                     self.dismissed_product_announcement = None;
                 }
                 None => {
@@ -1576,11 +1829,11 @@ impl ClientShellState {
                 {
                     self.overlay =
                         Some(ClientShellOverlay::ReleaseNotes(release_notes_state(notes)));
-                    self.chrome_drag = None;
+                    self.abandon_chrome_drag();
                 }
                 None => {
                     self.overlay = None;
-                    self.chrome_drag = None;
+                    self.abandon_chrome_drag();
                 }
                 Some(_) => {}
             }
@@ -1695,7 +1948,7 @@ impl ClientShellState {
             self.word_selection_gesture = None;
             self.copy_mode = None;
             self.reset_copy_pipeline();
-            self.chrome_drag = None;
+            self.abandon_chrome_drag();
             self.workspace_press = None;
             self.tab_press = None;
             if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| {
@@ -1883,6 +2136,10 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(self.sidebar_sizing.next_deadline())
+            .chain(self.terminal_overview.next_deadline())
+            .chain(self.dock.next_deadline())
+            .chain(self.space_groups.next_deadline())
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

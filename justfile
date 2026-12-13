@@ -1,5 +1,6 @@
 # herdr task runner
 set windows-shell := ["cmd.exe", "/d", "/s", "/c"]
+import? '.local/dev.just'
 
 python := if os() == "windows" { "python" } else { "python3" }
 

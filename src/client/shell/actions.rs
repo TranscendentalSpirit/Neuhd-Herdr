@@ -516,6 +516,17 @@ impl ClientShellState {
         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
             return self.complete_link_hover(target, result);
         }
+        // Overview polling is speculative: its failures are shown in the overview, not as notices.
+        if let PendingEndpointKind::OverviewExcerpts { lines } = pending.kind {
+            return self.complete_overview_excerpts(lines, result);
+        }
+        // Docking reports its own outcome in the docking hint, with the layout's words.
+        if let PendingEndpointKind::DockPlan { key } = pending.kind {
+            return self.complete_dock_plan(key, result);
+        }
+        if let PendingEndpointKind::DockCommit { label } = pending.kind {
+            return self.complete_dock_commit(label, result);
+        }
         if result.is_ok() {
             let timeout_key = ClientEndpointNoticeKey {
                 boot_id: boot_id.to_owned(),
@@ -568,7 +579,10 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
-            PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
+            PendingEndpointKind::PaneLinkResolve { .. }
+            | PendingEndpointKind::OverviewExcerpts { .. }
+            | PendingEndpointKind::DockPlan { .. }
+            | PendingEndpointKind::DockCommit { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {
                     Ok(_) => (false, Vec::new()),

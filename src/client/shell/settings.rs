@@ -13,6 +13,32 @@ fn theme_index(name: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Actions in the sidebar settings section, applied immediately with Enter or a click.
+pub(super) const SIDEBAR_SETTINGS_CHOICES: &[&str] = &[
+    "narrower (−2 columns)",
+    "wider (+2 columns)",
+    "set width…",
+    "reset sidebar size",
+    "more room for spaces",
+    "more room for agents",
+    "reset spaces/agents split",
+    "minimum width…",
+    "maximum width…",
+];
+
+/// Actions in the view settings section (Compact terminal overview).
+pub(super) const VIEW_SETTINGS_CHOICES: &[&str] = &[
+    "full view",
+    "compact view",
+    "fewer rows per terminal",
+    "more rows per terminal",
+    "set rows per terminal…",
+    "scope: this space",
+    "scope: all spaces",
+    "headers: minimal",
+    "headers: detailed",
+];
+
 fn indicator_index(style: crate::config::StatusIndicatorStyle) -> usize {
     usize::from(style == crate::config::StatusIndicatorStyle::Symbols)
 }
@@ -42,7 +68,32 @@ impl ClientShellState {
             integration_messages: Vec::new(),
             loading_integrations: false,
             installing_integrations: false,
+            notice: None,
+            section_status: String::new(),
+            pane_menu: self.pane_menu_visibility(),
         }));
+    }
+
+    /// Status line shown above an action section's choices.
+    pub(super) fn settings_section_status(&self, section: ClientSettingsSection) -> String {
+        match section {
+            ClientSettingsSection::Sidebar => self.sidebar_settings_status(),
+            ClientSettingsSection::View => self.overview_settings_status(),
+            _ => String::new(),
+        }
+    }
+
+    fn refresh_settings_section_status(&mut self) {
+        let Some(section) = self.overlay.as_ref().and_then(|overlay| match overlay {
+            ClientShellOverlay::Settings(settings) => Some(settings.section),
+            _ => None,
+        }) else {
+            return;
+        };
+        let status = self.settings_section_status(section);
+        if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+            settings.section_status = status;
+        }
     }
 
     fn selected_index_for_settings_section(&self, section: ClientSettingsSection) -> usize {
@@ -51,7 +102,12 @@ impl ClientShellState {
             ClientSettingsSection::Indicators => indicator_index(self.config.status_indicators),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
-            ClientSettingsSection::Integrations => 0,
+            ClientSettingsSection::Integrations
+            | ClientSettingsSection::Sidebar
+            | ClientSettingsSection::PaneMenu => 0,
+            ClientSettingsSection::View => {
+                usize::from(self.terminal_overview.options.mode == OverviewMode::Compact)
+            }
         }
     }
 
@@ -70,9 +126,14 @@ impl ClientShellState {
                     ..
                 }))
             );
+        let section_status = self.settings_section_status(section);
+        let pane_menu = self.pane_menu_visibility();
         if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
             settings.section = section;
             settings.selected = selected;
+            settings.notice = None;
+            settings.section_status = section_status;
+            settings.pane_menu = pane_menu;
         }
         if request_integrations {
             self.queue_integration_list(outcome, true);
@@ -100,6 +161,9 @@ impl ClientShellState {
                 ClientSettingsSection::Indicators | ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
+                ClientSettingsSection::Sidebar => SIDEBAR_SETTINGS_CHOICES.len(),
+                ClientSettingsSection::View => VIEW_SETTINGS_CHOICES.len(),
+                ClientSettingsSection::PaneMenu => super::pane_menu::PANE_MENU_SETTINGS_ROWS.len(),
             },
             _ => 0,
         }
@@ -223,7 +287,57 @@ impl ClientShellState {
                 );
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
+            ClientSettingsSection::Sidebar => self.apply_sidebar_settings_choice(selected, outcome),
+            ClientSettingsSection::View => self.apply_view_settings_choice(selected, outcome),
+            ClientSettingsSection::PaneMenu => {
+                self.apply_pane_menu_settings_choice(selected, outcome)
+            }
         }
+    }
+
+    fn apply_view_settings_choice(&mut self, selected: usize, outcome: &mut ClientShellInput) {
+        match selected {
+            0 => self.set_overview_mode(OverviewMode::Full, outcome),
+            1 => self.set_overview_mode(OverviewMode::Compact, outcome),
+            2 => self.step_overview_lines(false, outcome),
+            3 => self.step_overview_lines(true, outcome),
+            4 => {
+                // Text entry replaces the settings popup; restore any unsaved theme preview.
+                self.cancel_settings_overlay();
+                self.open_overview_lines_input();
+            }
+            5 => self.set_overview_scope(OverviewScope::ThisSpace, outcome),
+            6 => self.set_overview_scope(OverviewScope::AllSpaces, outcome),
+            7 => self.set_overview_density(OverviewDensity::Minimal, outcome),
+            8 => self.set_overview_density(OverviewDensity::Normal, outcome),
+            _ => {}
+        }
+        self.refresh_settings_section_status();
+        outcome.repaint = true;
+    }
+
+    fn apply_sidebar_settings_choice(&mut self, selected: usize, outcome: &mut ClientShellInput) {
+        let step = i32::from(super::sidebar_resize::SIDEBAR_WIDTH_STEP);
+        match selected {
+            0 => self.step_sidebar_width(-step, outcome),
+            1 => self.step_sidebar_width(step, outcome),
+            3 => self.reset_sidebar_width(outcome),
+            4 => self.step_sidebar_section_toward_spaces(outcome),
+            5 => self.step_sidebar_section_toward_agents(outcome),
+            6 => self.reset_sidebar_section(outcome),
+            2 | 7 | 8 => {
+                // Text entry replaces the settings popup; restore any unsaved theme preview.
+                self.cancel_settings_overlay();
+                match selected {
+                    2 => self.open_sidebar_width_input(),
+                    7 => self.open_sidebar_bound_input(SidebarBound::Minimum),
+                    _ => self.open_sidebar_bound_input(SidebarBound::Maximum),
+                }
+            }
+            _ => {}
+        }
+        self.refresh_settings_section_status();
+        outcome.repaint = true;
     }
 
     fn queue_integration_list(&mut self, outcome: &mut ClientShellInput, clear_messages: bool) {

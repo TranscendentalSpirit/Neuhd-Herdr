@@ -2977,7 +2977,14 @@ impl HeadlessServer {
             _ => {}
         }
 
-        let mut changed = metadata_expired | api::request_changes_ui(&msg.request);
+        // Dock dry runs only plan; they must not cost every client a presentation pass while a
+        // drag previews candidates.
+        let request_changes_ui = api::request_changes_ui(&msg.request)
+            && !matches!(
+                &msg.request.method,
+                api::schema::Method::LayoutDock(params) if params.dry_run
+            );
+        let mut changed = metadata_expired | request_changes_ui;
         let skip_default_workspace = skip_default_workspace_for_request
             || matches!(
                 &msg.request.method,
@@ -3090,6 +3097,13 @@ impl HeadlessServer {
             self.app
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
+        if let Some((removed_tab, successor_tab)) = self.app.dock_absorbed_tab.take() {
+            // The dock moved the whole tab, so a popup opened over it follows its content
+            // instead of closing with the removed tab.
+            if self.popup_owner_tab_id.as_deref() == Some(removed_tab.as_str()) {
+                self.popup_owner_tab_id = Some(successor_tab);
+            }
+        }
         if let Some(snapshot) = frozen_alt_screen_read {
             if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)
             {

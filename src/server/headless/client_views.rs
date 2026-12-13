@@ -239,7 +239,12 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
-        )
+        ) || Self::layout_dock_commits(method)
+    }
+
+    /// A `layout.dock` that may change state; dry runs only plan.
+    fn layout_dock_commits(method: &api::schema::Method) -> bool {
+        matches!(method, api::schema::Method::LayoutDock(params) if !params.dry_run)
     }
 
     fn shell_endpoint_claims_geometry(method: &api::schema::Method) -> bool {
@@ -280,7 +285,7 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
-        )
+        ) || Self::layout_dock_commits(method)
     }
 
     fn public_request_may_change_geometry(method: &api::schema::Method) -> bool {
@@ -308,7 +313,7 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
-        )
+        ) || Self::layout_dock_commits(method)
     }
 
     pub(super) fn deferred_endpoint_navigation_tab_id(response: &[u8]) -> Option<String> {
@@ -858,21 +863,33 @@ impl HeadlessServer {
             &msg.request.method,
             api::schema::Method::PaneMove(params) if params.focus
         );
-        let response_proxy = (agent_focus_target.is_some() || inspect_pane_move).then(|| {
-            let (proxy_tx, proxy_rx) = std::sync::mpsc::channel();
-            let original = std::mem::replace(&mut msg.respond_to, proxy_tx);
-            (original, proxy_rx)
-        });
+        let inspect_layout_dock = matches!(
+            &msg.request.method,
+            api::schema::Method::LayoutDock(params) if params.focus && !params.dry_run
+        );
+        let response_proxy =
+            (agent_focus_target.is_some() || inspect_pane_move || inspect_layout_dock).then(|| {
+                let (proxy_tx, proxy_rx) = std::sync::mpsc::channel();
+                let original = std::mem::replace(&mut msg.respond_to, proxy_tx);
+                (original, proxy_rx)
+            });
         let reconcile = Self::shell_locations_may_need_reconcile(&msg.request.method);
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, false);
         let proxied_result = forward_proxied_api_response(response_proxy);
         let proxied_request_succeeded = proxied_result.is_some();
-        // Same-tab and zoomed moves succeed without moving or requesting focus.
-        let pane_move_focus_succeeded = inspect_pane_move
+        // Same-tab and zoomed moves succeed without moving or requesting focus. A replayed dock
+        // already moved clients when it was applied; a retry must not pull them back.
+        let pane_move_focus_succeeded = (inspect_pane_move
             && matches!(
                 &proxied_result,
                 Some(api::schema::ResponseResult::PaneMove { move_result }) if move_result.changed
-            );
+            ))
+            || (inspect_layout_dock
+                && matches!(
+                    &proxied_result,
+                    Some(api::schema::ResponseResult::LayoutDock { dock })
+                        if dock.changed && !dock.replayed
+                ));
         let successful_agent_focus_target = proxied_request_succeeded
             .then(|| {
                 agent_focus_target.as_deref().and_then(|target| {

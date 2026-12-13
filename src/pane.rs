@@ -1494,10 +1494,20 @@ async fn run_terminal_compression_task(
     }
 }
 
+/// Source of `PaneRuntime::instance`; process-local and never reused.
+static NEXT_RUNTIME_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
+fn next_runtime_instance() -> u64 {
+    NEXT_RUNTIME_INSTANCE.fetch_add(1, Ordering::Relaxed)
+}
+
 /// PTY runtime for a pane. Owns the terminal, I/O channels, and background tasks.
 /// Dropping this aborts async tasks and closes the PTY. An already-running bounded
 /// compression step may finish before releasing its terminal reference.
 pub struct PaneRuntime {
+    /// Distinguishes this runtime from every other one in the process, including the one it
+    /// replaced after a respawn, whose `content_seq` restarted from zero.
+    instance: u64,
     pane_id: PaneId,
     terminal: Arc<PaneTerminal>,
     io: PaneRuntimeIo,
@@ -2659,6 +2669,7 @@ impl PaneRuntime {
         );
 
         Ok(Self {
+            instance: next_runtime_instance(),
             pane_id,
             terminal,
             io,
@@ -3272,6 +3283,7 @@ impl PaneRuntime {
         };
 
         Ok(Self {
+            instance: next_runtime_instance(),
             pane_id,
             terminal,
             io,
@@ -3335,6 +3347,10 @@ impl PaneRuntime {
 
     pub(crate) fn content_seq(&self) -> u64 {
         self.content_seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn instance(&self) -> u64 {
+        self.instance
     }
 
     /// Resize if the dimensions actually changed.
@@ -4063,6 +4079,7 @@ impl PaneRuntime {
 
         (
             Self {
+                instance: next_runtime_instance(),
                 pane_id,
                 terminal,
                 io: PaneRuntimeIo::TestChannel {
@@ -5415,6 +5432,7 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            instance: next_runtime_instance(),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
@@ -5455,6 +5473,7 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            instance: next_runtime_instance(),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),

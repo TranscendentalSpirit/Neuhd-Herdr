@@ -4,8 +4,12 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+            group: None,
+        };
+        let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -50,36 +54,183 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
+            // Pane entries, docking included, are grouped and filtered by the user's choices.
             ClientContextMenuTarget::Pane {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
+                dock,
+                tab_pane_count,
+                visibility,
                 ..
-            } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
-                if *has_manual_label {
-                    items.push(item("Clear pane name", Action::ClearPaneName));
-                }
-                if source_pane_id.is_some() {
-                    items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
-                }
-                items.extend([
-                    item("Split right", Action::SplitRight),
-                    item("Split down", Action::SplitDown),
-                    item("Zoom", Action::Zoom),
-                    item(
-                        if *right_click_passthrough {
-                            "Use Herdr right-click menu"
-                        } else {
-                            "Send right-clicks to pane"
-                        },
-                        Action::ToggleRightClickPassthrough,
-                    ),
-                    item("Close pane", Action::ClosePane),
-                ]);
+            } => super::pane_menu::pane_menu_items(
+                &super::pane_menu::PaneMenuFacts {
+                    has_manual_label: *has_manual_label,
+                    can_swap: source_pane_id.is_some(),
+                    right_click_passthrough: *right_click_passthrough,
+                    dock: *dock,
+                    tab_pane_count: *tab_pane_count,
+                },
+                *visibility,
+            ),
+            ClientContextMenuTarget::PaneTitle { .. } => {
+                let mut items = vec![
+                    item("Toggle title emphasis", Action::ToggleTitleEmphasis),
+                    item("Default title color", Action::SetPaneTitleColor(None)),
+                ];
+                items.extend(
+                    super::space_groups::SpaceGroupColor::ALL
+                        .into_iter()
+                        .map(|color| item(color.label(), Action::SetPaneTitleColor(Some(color)))),
+                );
                 items
             }
+            ClientContextMenuTarget::Sidebar => vec![
+                item("Narrower (−2 columns)", Action::SidebarNarrower),
+                item("Wider (+2 columns)", Action::SidebarWider),
+                item("Set width…", Action::SidebarSetWidth),
+                item("Reset sidebar size", Action::SidebarReset),
+                item("More room for spaces", Action::SidebarMoreSpaces),
+                item("More room for agents", Action::SidebarMoreAgents),
+                item("Reset spaces/agents split", Action::SidebarResetSplit),
+                item("Collapse sidebar", Action::SidebarCollapse),
+                item("Sidebar settings…", Action::SidebarSettings),
+            ],
+            ClientContextMenuTarget::OverviewLines => vec![
+                item("1 row", Action::OverviewLines(1)),
+                item("4 rows", Action::OverviewLines(4)),
+                item("8 rows", Action::OverviewLines(8)),
+                item("12 rows", Action::OverviewLines(12)),
+                item("Custom…", Action::OverviewCustomLines),
+            ],
+            ClientContextMenuTarget::SpaceGroup {
+                collapsed,
+                has_section,
+                first,
+                last,
+                ..
+            } => {
+                let mut items = vec![
+                    item("Rename group…", Action::RenameSpaceGroup),
+                    item(
+                        if *collapsed {
+                            "Expand group"
+                        } else {
+                            "Collapse group"
+                        },
+                        Action::ToggleSpaceGroup,
+                    ),
+                ];
+                if !first {
+                    items.push(item("Move group up", Action::MoveSpaceGroupUp));
+                }
+                if !last {
+                    items.push(item("Move group down", Action::MoveSpaceGroupDown));
+                }
+                items.push(item("Header color…", Action::SpaceGroupColorMenu));
+                if *has_section {
+                    items.push(item("Edit section divider…", Action::EditSpaceGroupSection));
+                    items.push(item(
+                        "Remove section divider",
+                        Action::RemoveSpaceGroupSection,
+                    ));
+                } else {
+                    items.push(item("Add section divider…", Action::EditSpaceGroupSection));
+                }
+                items.push(item(
+                    "Dissolve group (keeps spaces)",
+                    Action::DissolveSpaceGroup,
+                ));
+                items
+            }
+            ClientContextMenuTarget::SpaceGroupColorPicker { current, .. } => {
+                use super::space_groups::SpaceGroupColor;
+                let mark = |color: Option<SpaceGroupColor>| {
+                    if *current == color {
+                        "✓ "
+                    } else {
+                        "  "
+                    }
+                };
+                std::iter::once((None, "Default (theme)"))
+                    .chain(
+                        SpaceGroupColor::ALL
+                            .into_iter()
+                            .map(|color| (Some(color), color.label())),
+                    )
+                    .map(|(color, label)| ClientContextMenuItem {
+                        label: format!("{}{label}", mark(color)).into(),
+                        action: Action::SetSpaceGroupColor(color),
+                        group: None,
+                    })
+                    .collect()
+            }
+            ClientContextMenuTarget::SpaceGroupPicker { choices, .. } => {
+                let mut items = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, name))| ClientContextMenuItem {
+                        label: name.clone().into(),
+                        action: Action::MoveToSpaceGroup(index),
+                        group: None,
+                    })
+                    .collect::<Vec<_>>();
+                items.push(item("New group…", Action::NewSpaceGroup));
+                items
+            }
+            ClientContextMenuTarget::OverviewCard { scope, density, .. } => vec![
+                item("Open in full view", Action::OverviewExpand),
+                item("Fewer rows", Action::OverviewFewerLines),
+                item("More rows", Action::OverviewMoreLines),
+                item(
+                    match scope {
+                        OverviewScope::ThisSpace => "Show all spaces",
+                        OverviewScope::AllSpaces => "Show this space only",
+                    },
+                    Action::OverviewToggleScope,
+                ),
+                item(
+                    match density {
+                        OverviewDensity::Minimal => "Detailed headers",
+                        OverviewDensity::Normal => "Minimal headers",
+                    },
+                    Action::OverviewToggleDensity,
+                ),
+                item("Back to full view", Action::OverviewFullView),
+            ],
+        };
+        // Docking entries come last so every existing entry keeps its place. Pane docking
+        // entries live in the pane menu's Move group instead.
+        match &self.target {
+            ClientContextMenuTarget::Workspace { dock: true, .. } => {
+                items.push(item("Dock active view…", Action::DockActiveView));
+            }
+            ClientContextMenuTarget::Tab { dock: true, .. } => items.extend([
+                item("Dock tab into view…", Action::DockTab),
+                item("Move tab to new space", Action::MoveTabToNewSpace),
+            ]),
+            _ => {}
         }
+        // Sidebar organization follows, so docking and every older entry keep their place.
+        if let ClientContextMenuTarget::Workspace {
+            space_group,
+            can_move_up,
+            can_move_down,
+            ..
+        } = &self.target
+        {
+            items.push(item("Move to group…", Action::MoveToSpaceGroupMenu));
+            if space_group.is_some() {
+                items.push(item("Remove from group", Action::RemoveFromSpaceGroup));
+            }
+            if *can_move_up {
+                items.push(item("Move up", Action::MoveSpaceUp));
+            }
+            if *can_move_down {
+                items.push(item("Move down", Action::MoveSpaceDown));
+            }
+        }
+        items
     }
 }
 
@@ -108,6 +259,8 @@ impl ClientShellState {
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
+        let dock = self.docking_advertised() && !self.overview_presenting();
+        let facts = self.space_menu_facts(&workspace_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -116,6 +269,10 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                dock,
+                space_group: facts.space_group,
+                can_move_up: facts.can_move_up,
+                can_move_down: facts.can_move_down,
             },
             x,
             y,
@@ -131,10 +288,12 @@ impl ClientShellState {
         else {
             return;
         };
+        let dock = self.docking_advertised() && !self.overview_presenting();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
+                dock,
             },
             x,
             y,
@@ -153,6 +312,13 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
+        let tab_pane_count = snapshot
+            .panes
+            .iter()
+            .filter(|candidate| candidate.tab_id == pane.tab_id)
+            .count();
+        let dock = self.docking_advertised() && !self.overview_presenting();
+        let visibility = self.pane_menu_visibility();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -160,7 +326,19 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
+                dock,
+                tab_pane_count,
+                visibility,
             },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
+    pub(super) fn open_sidebar_context_menu(&mut self, x: u16, y: u16) {
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Sidebar,
             x,
             y,
             highlighted: 0,
@@ -191,15 +369,42 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        let origin = (menu.x, menu.y);
         match menu.target {
+            ClientContextMenuTarget::Workspace { workspace_id, .. }
+                if matches!(
+                    action,
+                    ClientContextMenuAction::MoveToSpaceGroupMenu
+                        | ClientContextMenuAction::RemoveFromSpaceGroup
+                        | ClientContextMenuAction::MoveSpaceUp
+                        | ClientContextMenuAction::MoveSpaceDown
+                ) =>
+            {
+                self.activate_space_row_group_action(workspace_id, action, origin, outcome)
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
                 ..
             } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            ClientContextMenuTarget::SpaceGroup {
+                endpoint_id,
+                group_id,
+                ..
+            } => self.activate_space_group_action(endpoint_id, group_id, action, origin, outcome),
+            ClientContextMenuTarget::SpaceGroupColorPicker {
+                endpoint_id,
+                group_id,
+                ..
+            } => self.activate_space_group_color_action(endpoint_id, group_id, action, outcome),
+            ClientContextMenuTarget::SpaceGroupPicker {
+                workspace_id,
+                choices,
+            } => self.activate_space_group_picker_action(workspace_id, choices, action, outcome),
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
+                ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
             ClientContextMenuTarget::Pane {
                 pane_id,
@@ -215,6 +420,50 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::PaneTitle { pane_id } => {
+                self.change_pane_title(pane_id, action, outcome);
+            }
+            ClientContextMenuTarget::Sidebar => self.activate_sidebar_size_action(action, outcome),
+            ClientContextMenuTarget::OverviewLines => {
+                self.activate_overview_menu_action(None, action, outcome)
+            }
+            ClientContextMenuTarget::OverviewCard { pane_id, .. } => {
+                self.activate_overview_menu_action(Some(pane_id), action, outcome)
+            }
+        }
+        outcome.repaint = true;
+    }
+
+    pub(super) fn activate_sidebar_size_action(
+        &mut self,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        let step = i32::from(super::sidebar_resize::SIDEBAR_WIDTH_STEP);
+        match action {
+            ClientContextMenuAction::SidebarNarrower => self.step_sidebar_width(-step, outcome),
+            ClientContextMenuAction::SidebarWider => self.step_sidebar_width(step, outcome),
+            ClientContextMenuAction::SidebarSetWidth => self.open_sidebar_width_input(),
+            ClientContextMenuAction::SidebarReset => self.reset_sidebar_width(outcome),
+            ClientContextMenuAction::SidebarMoreSpaces => {
+                self.step_sidebar_section_toward_spaces(outcome)
+            }
+            ClientContextMenuAction::SidebarMoreAgents => {
+                self.step_sidebar_section_toward_agents(outcome)
+            }
+            ClientContextMenuAction::SidebarResetSplit => self.reset_sidebar_section(outcome),
+            ClientContextMenuAction::SidebarCollapse => {
+                self.sidebar_collapsed = true;
+                self.sidebar_collapsed_manual = true;
+                self.invalidate_pane_surface();
+                outcome.resize = true;
+                self.persist_chrome_preferences(outcome);
+            }
+            ClientContextMenuAction::SidebarSettings => {
+                self.open_settings_overlay();
+                self.select_settings_section(ClientSettingsSection::Sidebar, outcome);
+            }
+            _ => {}
         }
         outcome.repaint = true;
     }
@@ -275,6 +524,9 @@ impl ClientShellState {
                     self.persist_chrome_preferences(outcome);
                 }
             }
+            ClientContextMenuAction::DockActiveView => {
+                self.begin_dock_active_view(&workspace_id, outcome)
+            }
             _ => {}
         }
     }
@@ -286,8 +538,31 @@ impl ClientShellState {
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
-        use crate::api::schema::{Method, TabTarget};
+        use crate::api::schema::{DockSource, DockTarget, Method, TabTarget};
 
+        // Docking keeps the current view: the tab moves without being opened first.
+        match action {
+            ClientContextMenuAction::DockTab => {
+                self.begin_dock(
+                    DockSource::Tab { tab_id },
+                    DockOrigin::Placement,
+                    None,
+                    None,
+                    outcome,
+                );
+                return;
+            }
+            ClientContextMenuAction::MoveTabToNewSpace => {
+                self.dock_directly(
+                    DockSource::Tab { tab_id },
+                    DockTarget::NewWorkspace { label: None },
+                    "into a new space",
+                    outcome,
+                );
+                return;
+            }
+            _ => {}
+        }
         self.push_endpoint_method(
             Method::TabFocus(TabTarget {
                 tab_id: tab_id.clone(),
@@ -365,8 +640,9 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         use crate::api::schema::{
-            Method, PaneInputSetParams, PaneRenameParams, PaneRightClickTarget, PaneSplitParams,
-            PaneSwapParams, PaneTarget, PaneZoomMode, PaneZoomParams, SplitDirection,
+            DockSource, DockTarget, Method, PaneInputSetParams, PaneRenameParams,
+            PaneRightClickTarget, PaneSplitParams, PaneSwapParams, PaneTarget, PaneZoomMode,
+            PaneZoomParams, SplitDirection,
         };
 
         match action {
@@ -429,6 +705,11 @@ impl ClientShellState {
                     outcome,
                 );
             }
+            ClientContextMenuAction::FocusPane => {
+                self.isolated_pane = Some((self.active_endpoint_id.clone(), pane_id.clone()));
+                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome);
+                outcome.repaint = true;
+            }
             ClientContextMenuAction::Zoom => self.push_endpoint_method(
                 Method::PaneZoom(PaneZoomParams {
                     pane_id: Some(pane_id),
@@ -448,6 +729,34 @@ impl ClientShellState {
                 outcome,
             ),
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
+            ClientContextMenuAction::DockPane => {
+                self.begin_dock(
+                    DockSource::Pane { pane_id },
+                    DockOrigin::Placement,
+                    None,
+                    None,
+                    outcome,
+                );
+            }
+            ClientContextMenuAction::MovePaneToNewTab => self.dock_directly(
+                DockSource::Pane { pane_id },
+                DockTarget::NewTab {
+                    workspace_id: Some(workspace_id),
+                    label: None,
+                },
+                "into a new tab",
+                outcome,
+            ),
+            ClientContextMenuAction::MovePaneToNewSpace => self.dock_directly(
+                DockSource::Pane { pane_id },
+                DockTarget::NewWorkspace { label: None },
+                "into a new space",
+                outcome,
+            ),
+            ClientContextMenuAction::PaneMenuSettings => {
+                self.open_settings_overlay();
+                self.select_settings_section(ClientSettingsSection::PaneMenu, outcome);
+            }
             _ => {}
         }
     }

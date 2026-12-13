@@ -76,6 +76,40 @@ pub(crate) fn error_message(
     }
 }
 
+/// Splits an encoded response into frame-sized endpoint chunks, the last one marked final. An
+/// empty response is a single empty final chunk.
+fn response_chunks(response: &[u8]) -> Vec<(bool, &[u8])> {
+    if response.is_empty() {
+        return vec![(true, response)];
+    }
+    let chunk_count = response.len().div_ceil(ENDPOINT_RESPONSE_CHUNK_BYTES);
+    response
+        .chunks(ENDPOINT_RESPONSE_CHUNK_BYTES)
+        .enumerate()
+        .map(|(index, chunk)| (index + 1 == chunk_count, chunk))
+        .collect()
+}
+
+/// Response chunks for a request answered inline on the server loop, without the response
+/// thread or the in-flight command lease.
+pub(crate) fn response_messages(
+    boot_id: &str,
+    request_id: &str,
+    response: &str,
+) -> Vec<crate::protocol::ServerMessage> {
+    response_chunks(response.as_bytes())
+        .into_iter()
+        .map(|(final_chunk, data)| {
+            crate::protocol::ServerMessage::ClientShellEndpointResponseChunk {
+                boot_id: boot_id.to_owned(),
+                request_id: request_id.to_owned(),
+                final_chunk,
+                data: data.to_vec(),
+            }
+        })
+        .collect()
+}
+
 fn correlate_response_id(response: String, request_id: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&response) else {
         return response;
@@ -108,26 +142,13 @@ pub(crate) fn spawn_response_waiter(
                 )
             });
             let response = correlate_response_id(response, &request_id).into_bytes();
-            if response.is_empty() {
-                let _ = server_event_tx.blocking_send(
-                    ServerEvent::ClientShellEndpointResponseChunkReady {
-                        client_id,
-                        boot_id,
-                        request_id,
-                        final_chunk: true,
-                        data: Vec::new(),
-                    },
-                );
-                return;
-            }
-            let chunk_count = response.len().div_ceil(ENDPOINT_RESPONSE_CHUNK_BYTES);
-            for (index, chunk) in response.chunks(ENDPOINT_RESPONSE_CHUNK_BYTES).enumerate() {
+            for (final_chunk, chunk) in response_chunks(&response) {
                 if server_event_tx
                     .blocking_send(ServerEvent::ClientShellEndpointResponseChunkReady {
                         client_id,
                         boot_id: boot_id.clone(),
                         request_id: request_id.clone(),
-                        final_chunk: index + 1 == chunk_count,
+                        final_chunk,
                         data: chunk.to_vec(),
                     })
                     .is_err()
@@ -253,6 +274,14 @@ mod tests {
         assert_eq!(
             actual.remove("pane.link.resolve").as_deref(),
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
+        );
+        assert_eq!(
+            actual.remove("pane.excerpts").as_deref(),
+            Some("40c754d29f039ec31884ac4772a73fa1cee658ef18dc483071d225bad7eab626")
+        );
+        assert_eq!(
+            actual.remove("layout.dock").as_deref(),
+            Some("4b11fd3b91780a5aa0bb6cbd4e7613de7ca23c7aaa32113b911bb95b83408322")
         );
 
         assert_eq!(
@@ -389,5 +418,42 @@ mod tests {
         }
 
         assert_eq!(received, response.as_bytes());
+    }
+
+    #[test]
+    fn inline_responses_use_the_same_frame_sized_chunks() {
+        let response = "y".repeat(2 * ENDPOINT_RESPONSE_CHUNK_BYTES + 3);
+        let messages = response_messages("boot-a", "request-a", &response);
+        assert_eq!(messages.len(), 3);
+        let mut received = Vec::new();
+        for (index, message) in messages.into_iter().enumerate() {
+            let crate::protocol::ServerMessage::ClientShellEndpointResponseChunk {
+                boot_id,
+                request_id,
+                final_chunk,
+                data,
+            } = message
+            else {
+                panic!("expected response chunk");
+            };
+            assert_eq!(
+                (boot_id.as_str(), request_id.as_str()),
+                ("boot-a", "request-a")
+            );
+            assert_eq!(final_chunk, index == 2);
+            assert!(data.len() <= ENDPOINT_RESPONSE_CHUNK_BYTES);
+            received.extend(data);
+        }
+        assert_eq!(received, response.as_bytes());
+
+        let empty = response_messages("boot-a", "request-a", "");
+        assert!(matches!(
+            empty.as_slice(),
+            [crate::protocol::ServerMessage::ClientShellEndpointResponseChunk {
+                final_chunk: true,
+                data,
+                ..
+            }] if data.is_empty()
+        ));
     }
 }

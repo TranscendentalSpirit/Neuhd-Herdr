@@ -1113,54 +1113,67 @@ fn tab_click_waits_for_release_and_drag_reorders_by_stable_id() {
 
 #[test]
 fn tab_drag_clears_its_drop_target_after_leaving_the_tab_row() {
-    let mut projected = snapshot();
-    for index in 2..=3 {
-        let mut tab = projected.tabs[0].clone();
-        tab.tab_id = format!("tab_{index}");
-        tab.number = index;
-        tab.label = index.to_string();
-        tab.focused = false;
-        projected.tabs.push(tab);
-    }
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.compose(106, 20).expect("three tabs");
-    let first = state.hits.tabs[0].0;
-    let third = state.hits.tabs[2].0;
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: first.x + 1,
-        row: first.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Drag(MouseButton::Left),
-        column: third.x,
-        row: third.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Drag(MouseButton::Left),
-        column: third.x,
-        row: third.y + 1,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert!(matches!(
-        state.chrome_drag,
-        Some(ClientChromeDrag::Tab {
-            insert_index: None,
-            ..
-        })
-    ));
-    let release =
+    // Without docking the drag keeps reordering; with docking it becomes a dock gesture.
+    // Either way, releasing the visible tab over its own panes moves nothing.
+    for docking in [false, true] {
+        let mut projected = snapshot();
+        for index in 2..=3 {
+            let mut tab = projected.tabs[0].clone();
+            tab.tab_id = format!("tab_{index}");
+            tab.number = index;
+            tab.label = index.to_string();
+            tab.focused = false;
+            projected.tabs.push(tab);
+        }
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(projected));
+        if !docking {
+            state.set_endpoint_methods(Some(vec!["tab.move".into(), "tab.focus".into()]));
+        }
+        state.set_pane_surface(surface());
+        state.compose(106, 20).expect("three tabs");
+        let first = state.hits.tabs[0].0;
+        let third = state.hits.tabs[2].0;
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: first.x + 1,
+            row: first.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: third.x,
+            row: third.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
             column: third.x,
             row: third.y + 1,
             modifiers: KeyModifiers::empty(),
         })]);
-    assert!(release.actions.is_empty());
+        if docking {
+            assert!(state.chrome_drag.is_none());
+            assert!(state.dock.gesture.is_some());
+        } else {
+            assert!(matches!(
+                state.chrome_drag,
+                Some(ClientChromeDrag::Tab {
+                    insert_index: None,
+                    ..
+                })
+            ));
+        }
+        let release =
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: third.x,
+                row: third.y + 1,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        assert!(release.actions.is_empty());
+        assert!(state.dock.gesture.is_none());
+    }
 }
 
 #[test]

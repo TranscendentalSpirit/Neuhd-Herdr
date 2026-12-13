@@ -84,8 +84,10 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         }
         state.set_snapshot(Box::new(projected.clone()));
         state.set_pane_surface(surface());
+        // The reporter's strip is 107 columns; the window also holds the 16-column
+        // Full/Compact control at the right of the tab bar.
         let frame = state
-            .compose(133, 20)
+            .compose(149, 20)
             .expect("reporter's overflowing strip");
         assert_eq!(
             state.hits.new_tab.right() - state.hits.tab_scroll_left.x,
@@ -120,7 +122,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         row: left.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let frame = state.compose(133, 20).expect("manual scroll left");
+    let frame = state.compose(149, 20).expect("manual scroll left");
     assert_eq!(state.tab_scroll, end_scroll - 1);
     let right = state.hits.tab_scroll_right;
     assert_eq!(
@@ -134,7 +136,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         row: right.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    let frame = state.compose(133, 20).expect("manual scroll right");
+    let frame = state.compose(149, 20).expect("manual scroll right");
     assert_eq!(state.tab_scroll, end_scroll);
     assert!(frame_rows(&frame)[0].contains("nvim test"));
     assert_eq!(
@@ -255,15 +257,21 @@ fn client_owned_sidebar_dividers_resize_live() {
             row: width_divider.y + 2,
             modifiers: KeyModifiers::empty(),
         })]);
-    assert!(next_resize.resize);
+    // The sidebar redraws at once; the surface resize is coalesced until the interval passes
+    // or the gesture is released, so raw pointer frequency does not drive PTY resizes.
+    assert!(next_resize.repaint);
+    assert!(!next_resize.resize);
     state.compose(106, 30).expect("continued resize");
     assert_eq!(state.hits.sidebar_divider.x, 32);
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column: 32,
-        row: width_divider.y + 2,
-        modifiers: KeyModifiers::empty(),
-    })]);
+    let release =
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 32,
+            row: width_divider.y + 2,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    assert!(release.resize, "release flushes the coalesced width");
+    assert_eq!(state.sidebar_width, 33);
     assert!(state.chrome_drag.is_none());
 
     state.set_pane_surface(surface());
@@ -292,6 +300,14 @@ fn client_owned_sidebar_dividers_resize_live() {
     assert!(state.sidebar_section_split > 0.6);
     assert!(split.repaint);
     assert!(!split.resize);
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: section_divider.x + 2,
+        row: 20,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert!(state.chrome_drag.is_none());
+    assert!(state.sidebar_section_split > 0.6);
 }
 
 #[test]
