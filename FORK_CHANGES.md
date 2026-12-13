@@ -20,10 +20,14 @@ Changes made in Neuhd-Herdr on top of upstream herdr `ee5bfb50`. Upstream's own 
 
 - Control messages queued for one client are capped at 64 MiB.
 - Agent detector crashes are logged.
+- Terminal output no longer paints over the docking preview, the footer resize preview, or the sidebar size label.
+- Dropping a group on a section's header moves it into the section.
+- Bold text behind a menu no longer shows through in it.
 - A test now checks the event list against the API schema.
 
 ### Changed
 
+- New README, a [manual](MANUAL.md), and short walkthrough videos.
 - Spaces show one line by default, without the git branch row.
 - Debug builds are smaller. The new `ship` build profile makes a stripped binary.
 
