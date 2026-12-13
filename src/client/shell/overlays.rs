@@ -290,7 +290,8 @@ fn panel(
     if a.width < 2 || a.height < 2 {
         return None;
     }
-    let background = Style::default().bg(bg).remove_modifier(Modifier::DIM);
+    // Text behind the panel must not style the panel's own text.
+    let background = Style::default().bg(bg).remove_modifier(Modifier::all());
     let border = Style::default().fg(c).bg(bg).remove_modifier(Modifier::DIM);
     for y in a.y..a.bottom() {
         for x in a.x..a.right() {
@@ -1387,4 +1388,27 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    #[test]
+    fn panel_clears_text_style_behind_it() {
+        let area = Rect::new(0, 0, 12, 4);
+        let mut buffer = Buffer::empty(area);
+        let bold = Style::default().add_modifier(Modifier::BOLD | Modifier::DIM);
+        buffer.set_string(0, 1, "Clients text", bold);
+
+        panel(
+            &mut buffer,
+            area,
+            ratatui::style::Color::Blue,
+            ratatui::style::Color::Black,
+        )
+        .expect("panel fits");
+
+        assert!(buffer.content.iter().all(|cell| cell.modifier.is_empty()));
+    }
 }
