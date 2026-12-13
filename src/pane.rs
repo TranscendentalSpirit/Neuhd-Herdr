@@ -923,6 +923,26 @@ fn probe_foreground_process(pid: u32, foreground_pgid: Option<u32>) -> ProcessPr
     )
 }
 
+/// Detection runs as a detached task. A panic there used to leave the pane's
+/// agent status frozen with no trace; log it so the failure is visible.
+fn supervise_detection_task(
+    pane_id: PaneId,
+    handle: tokio::task::JoinHandle<()>,
+) -> tokio::task::AbortHandle {
+    let abort = handle.abort_handle();
+    tokio::spawn(async move {
+        if let Err(err) = handle.await {
+            if err.is_panic() {
+                error!(
+                    pane = pane_id.raw(),
+                    "agent detection task panicked; pane agent status will no longer update"
+                );
+            }
+        }
+    });
+    abort
+}
+
 #[cfg(unix)]
 // Handoff detection needs both the write-bracketed text revision and detection epoch.
 #[allow(clippy::too_many_arguments)]
@@ -1255,7 +1275,11 @@ fn spawn_basic_detection_task(
         }
     });
 
-    (handle.abort_handle(), detect_reset_notify, pending_release)
+    (
+        supervise_detection_task(pane_id, handle),
+        detect_reset_notify,
+        pending_release,
+    )
 }
 
 impl AgentDetectionPresence {
@@ -3274,7 +3298,7 @@ impl PaneRuntime {
                 }
             });
             (
-                Some(handle.abort_handle()),
+                Some(supervise_detection_task(pane_id, handle)),
                 detect_reset_notify,
                 pending_release,
             )

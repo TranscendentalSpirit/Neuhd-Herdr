@@ -332,19 +332,64 @@ pub fn plugin_hook_event_names() -> Vec<&'static str> {
 mod known_event_name_tests {
     use super::*;
 
+    /// The variant list comes from the derived JSON schema, not from
+    /// `KNOWN_EVENT_KINDS`, so adding an `EventKind` variant without listing it fails here.
     #[test]
-    fn known_event_names_stay_in_sync_with_event_kind() {
-        let mut from_kind = KNOWN_EVENT_KINDS
+    fn known_event_kinds_cover_every_event_kind_variant() {
+        fn collect_enum_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map {
+                        match (key.as_str(), child) {
+                            ("enum", serde_json::Value::Array(items)) => out.extend(
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(str::to_owned)),
+                            ),
+                            ("const", serde_json::Value::String(item)) => out.push(item.clone()),
+                            _ => collect_enum_strings(child, out),
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        collect_enum_strings(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let schema = serde_json::to_value(schemars::schema_for!(EventKind)).unwrap();
+        let mut from_schema = Vec::new();
+        collect_enum_strings(&schema, &mut from_schema);
+        from_schema.sort_unstable();
+        from_schema.dedup();
+
+        let mut known = KNOWN_EVENT_KINDS
             .iter()
-            .map(|kind| kind.dot_name())
+            .map(|kind| {
+                serde_json::to_value(kind)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect::<Vec<_>>();
-        from_kind.sort_unstable();
-        let mut known = known_event_names();
         known.sort_unstable();
-        assert_eq!(
-            from_kind, known,
-            "known_event_names() out of sync with EventKind"
+        let listed = known.len();
+        known.dedup();
+        assert_eq!(listed, known.len(), "KNOWN_EVENT_KINDS has duplicates");
+
+        assert!(
+            !from_schema.is_empty(),
+            "EventKind schema lists no variants"
         );
+        assert_eq!(
+            from_schema, known,
+            "KNOWN_EVENT_KINDS out of sync with EventKind variants"
+        );
+        assert_eq!(known_event_names().len(), KNOWN_EVENT_KINDS.len());
     }
 
     #[test]
