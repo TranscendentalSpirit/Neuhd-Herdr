@@ -178,6 +178,13 @@ pub(super) struct ClientChromePreferences {
         deserialize_with = "lenient"
     )]
     pub(super) sidebar_sections: Option<super::sidebar_sections::SidebarSectionPreferences>,
+    /// Footer visibility and height. Absent in older files.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub(super) footer: Option<super::footer::FooterPreferences>,
 }
 
 pub(super) fn path_for_local_endpoint(socket_path: &Path) -> PathBuf {

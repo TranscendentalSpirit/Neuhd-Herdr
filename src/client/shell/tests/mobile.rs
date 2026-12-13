@@ -21,8 +21,9 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
             .map(|cell| cell.symbol.as_str())
             .collect::<String>()
     };
-    assert!(row_text(&bottom, 29).contains("update ready"));
-    assert!(!row_text(&bottom, 28).contains("update ready"));
+    // The footer owns the last row; the mode bar is the bottom row above it.
+    assert!(row_text(&bottom, 28).contains("update ready"));
+    assert!(!row_text(&bottom, 27).contains("update ready"));
     assert!(state.hits.tabs.is_empty());
     assert!(state.hits.new_tab.is_empty());
     assert!(state.hits.tab_scroll_left.is_empty());
@@ -45,7 +46,7 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
         deadline: std::time::Instant::now(),
     });
     let top = state.compose(106, 30).expect("top-tab update shell");
-    assert!(row_text(&top, 29).contains("update ready"));
+    assert!(row_text(&top, 28).contains("update ready"));
 
     let mobile = state.compose(44, 30).expect("mobile update shell");
     let mobile_text = mobile
@@ -62,10 +63,12 @@ fn mobile_layout_reserves_only_client_header() {
     let state = ClientShellState::new(config);
     let layout = state.layout(44, 20);
     assert_eq!(layout.mobile_header, Rect::new(0, 0, 44, 2));
-    assert_eq!(layout.pane_surface, Rect::new(0, 2, 44, 18));
+    // The one-row footer spans the whole window, mobile included.
+    assert_eq!(layout.footer, Rect::new(0, 19, 44, 1));
+    assert_eq!(layout.pane_surface, Rect::new(0, 2, 44, 17));
     assert_eq!(
         state.surface_size(44, 20),
-        ClientSurfaceSize { cols: 44, rows: 18 }
+        ClientSurfaceSize { cols: 44, rows: 17 }
     );
 }
 

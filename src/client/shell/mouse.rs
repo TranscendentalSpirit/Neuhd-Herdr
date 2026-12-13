@@ -1043,6 +1043,10 @@ impl ClientShellState {
                     self.drag_sidebar_section(mouse.column, mouse.row, outcome);
                     return;
                 }
+                Some(ClientChromeDrag::Footer(_)) => {
+                    self.drag_footer(mouse.row, outcome);
+                    return;
+                }
                 Some(ClientChromeDrag::WorkspaceScrollbar { grab_row_offset }) => {
                     if let Some(metrics) = self.hits.workspace_scroll_metrics {
                         let offset = crate::ui::scrollbar_offset_from_drag_row(
@@ -1405,6 +1409,9 @@ impl ClientShellState {
                     }
                     ClientChromeDrag::SidebarSection(drag) => {
                         self.release_sidebar_section(drag, mouse.row, outcome);
+                    }
+                    ClientChromeDrag::Footer(drag) => {
+                        self.release_footer(drag, mouse.row, outcome);
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
                     | ClientChromeDrag::AgentScrollbar { .. }
@@ -2035,6 +2042,9 @@ impl ClientShellState {
                     outcome.repaint = true;
                     outcome.resize = true;
                     self.persist_chrome_preferences(outcome);
+                    return;
+                }
+                if self.press_footer(point, outcome) {
                     return;
                 }
                 if super::contains(self.hits.agents_section_toggle, point) {

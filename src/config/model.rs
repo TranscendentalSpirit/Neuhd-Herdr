@@ -457,6 +457,8 @@ pub struct KeysConfig {
     pub toggle_sidebar: BindingConfig,
     /// Show or hide the agents section of the sidebar. Default: "prefix+a"
     pub toggle_agents: BindingConfig,
+    /// Fold or unfold the footer bar between one row and its last expanded height. Default: "prefix+f"
+    pub toggle_footer: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
     pub indexed: IndexedKeysConfig,
     /// Prefix-mode custom command bindings.
@@ -596,6 +598,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_agents: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    toggle_footer: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
     #[serde(skip_serializing)]
     command: Option<Vec<CommandKeybindConfig>>,
@@ -708,6 +712,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(resize_pane_right);
         apply_field!(toggle_sidebar);
         apply_field!(toggle_agents);
+        apply_field!(toggle_footer);
         apply_field!(indexed);
         apply_field!(command);
 
@@ -814,6 +819,7 @@ impl KeysConfig {
         copy_effective_action_field!(resize_pane_right, keybinds.resize_pane_right);
         copy_effective_action_field!(toggle_sidebar, keybinds.toggle_sidebar);
         copy_effective_action_field!(toggle_agents, keybinds.toggle_agents);
+        copy_effective_action_field!(toggle_footer, keybinds.toggle_footer);
         copy_user_field!(indexed);
 
         profile
@@ -1187,6 +1193,7 @@ impl Default for KeysConfig {
             resize_pane_right: BindingConfig::empty(),
             toggle_sidebar: BindingConfig::one("prefix+b"),
             toggle_agents: BindingConfig::one("prefix+a"),
+            toggle_footer: BindingConfig::one("prefix+f"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
             user_fields: BTreeSet::new(),

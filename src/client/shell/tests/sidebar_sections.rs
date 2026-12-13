@@ -43,6 +43,8 @@ fn state_with_agents(statuses: &[AgentStatus]) -> ClientShellState {
         .map(|(index, status)| agent(&format!("pane_{index}"), *status))
         .collect();
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    // These tests measure the sidebar's own geometry; the footer has its own tests.
+    state.footer.visible = false;
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
     state.compose(COLS, ROWS).expect("sidebar");
@@ -309,6 +311,7 @@ fn grouped_state() -> ClientShellState {
         section: None,
     };
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.footer.visible = false;
     state.space_groups.by_endpoint.insert(
         ClientEndpointId::Local,
         vec![group("g1", "Alpha", "ws_1"), group("g2", "Beta", "ws_2")],

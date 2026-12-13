@@ -49,6 +49,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) local_config_path: std::path::PathBuf,
     pub(super) preferences_path: Option<std::path::PathBuf>,
     pub(super) preferences: preferences::ClientChromePreferences,
+    /// Where the footer reads Claude quota from; `None` shows `quota: n/a`.
+    pub(super) quota_path: Option<std::path::PathBuf>,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
 }
@@ -59,6 +61,8 @@ pub(super) struct ClientShellLayout {
     pub tab_bar: Rect,
     pub mobile_header: Rect,
     pub pane_surface: Rect,
+    /// Full-width bar under everything else; empty when hidden or the screen is too short.
+    pub footer: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +113,7 @@ pub(super) struct ShellHitMap {
     pub(super) agents_section_toggle: Rect,
     /// `● agents` hint on the bottom row while the agents section is hidden.
     pub(super) agents_hidden_hint: Rect,
+    pub(super) footer: super::footer::FooterHits,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
@@ -209,6 +214,7 @@ pub(super) struct ClientTabPress {
 pub(super) enum ClientChromeDrag {
     SidebarWidth(SidebarWidthDrag),
     SidebarSection(SidebarSectionDrag),
+    Footer(super::footer::FooterDrag),
     WorkspaceScrollbar {
         grab_row_offset: u16,
     },
@@ -1089,6 +1095,8 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split_manual: bool,
     /// Agents section hidden/folded and spacing; client presentation only.
     pub(super) sidebar_sections: SidebarSections,
+    /// Bottom bar (visibility, height, quota cache); client presentation only.
+    pub(super) footer: super::footer::Footer,
     pub(super) agent_panel_sort_manual: bool,
     pub(super) sidebar_sizing: SidebarSizing,
     pub(super) terminal_overview: TerminalOverview,
@@ -1256,6 +1264,7 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
+        let quota_path = config.quota_path.clone();
         Self {
             machine_diagnostics: Default::default(),
             config,
@@ -1278,6 +1287,10 @@ impl ClientShellState {
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             sidebar_sections: SidebarSections::from_preferences(
                 preferences.sidebar_sections.as_ref(),
+            ),
+            footer: super::footer::Footer::from_preferences(
+                preferences.footer.as_ref(),
+                quota_path,
             ),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             sidebar_sizing: SidebarSizing::default(),
@@ -1488,6 +1501,7 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
+            self.footer_rows_for(rows),
         )
     }
 
@@ -2151,6 +2165,7 @@ impl ClientShellState {
             .chain(self.terminal_overview.next_deadline())
             .chain(self.dock.next_deadline())
             .chain(self.space_groups.next_deadline())
+            .chain(self.footer.next_deadline())
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

@@ -634,6 +634,14 @@ impl ClientShellState {
                 }
                 true
             }
+            // A footer drag only previews; the panes were never resized, so there is nothing
+            // to restore.
+            Some(ClientChromeDrag::Footer(_)) => {
+                if let Some(outcome) = outcome {
+                    outcome.repaint = true;
+                }
+                true
+            }
             other => {
                 self.chrome_drag = other;
                 false

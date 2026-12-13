@@ -69,6 +69,7 @@ impl ClientShellState {
             remote_space_groups: self.space_groups.remote_preferences(),
             pane_menu: (!self.pane_menu.is_empty()).then(|| self.pane_menu.clone()),
             sidebar_sections: self.sidebar_sections.to_preferences(),
+            footer: self.footer.to_preferences(),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);
@@ -165,6 +166,7 @@ impl ClientShellConfig {
             local_config_path: crate::config::config_path(),
             preferences_path: None,
             preferences: preferences::ClientChromePreferences::default(),
+            quota_path: super::footer_quota::default_quota_path(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
         }
@@ -397,7 +399,12 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        footer_rows: u16,
     ) -> ClientShellLayout {
+        // The footer takes the bottom rows of the whole window; everything else lays out above.
+        let footer_rows = footer_rows.min(rows.saturating_sub(1));
+        let footer = Rect::new(0, rows - footer_rows, cols, footer_rows);
+        let rows = rows - footer_rows;
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
             return ClientShellLayout {
@@ -405,6 +412,7 @@ impl ClientShellConfig {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+                footer,
             };
         }
 
@@ -451,6 +459,7 @@ impl ClientShellConfig {
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,
+            footer,
         }
     }
 
@@ -467,8 +476,14 @@ impl ClientShellConfig {
             .sidebar_width
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
+        let footer = self.preferences.footer.as_ref();
+        let footer_rows = super::footer::effective_height(
+            footer.and_then(|footer| footer.visible).unwrap_or(true),
+            footer.and_then(|footer| footer.height).unwrap_or(1),
+            rows,
+        );
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, footer_rows)
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

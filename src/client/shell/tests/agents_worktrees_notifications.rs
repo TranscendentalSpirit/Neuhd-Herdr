@@ -709,6 +709,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         ],
     );
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.footer.visible = false;
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
 

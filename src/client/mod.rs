@@ -2334,6 +2334,7 @@ async fn run_client_loop(
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         shell.tick_sidebar_resize(now, &mut outcome);
+                        shell.tick_footer(now, &mut outcome);
                         shell.tick_terminal_overview(now, &mut outcome);
                         shell.tick_docking(now, &mut outcome);
                         shell.tick_space_groups(now, &mut outcome);

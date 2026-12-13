@@ -848,6 +848,12 @@
           "description": "Show or hide the agents section of the sidebar."
         },
         {
+          "key": "keys.toggle_footer",
+          "type": "keybinding",
+          "default": "\"prefix+f\"",
+          "description": "Fold the footer bar to one row, or unfold it to its last height."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",

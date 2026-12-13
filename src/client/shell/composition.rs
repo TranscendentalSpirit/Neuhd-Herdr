@@ -106,6 +106,13 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
+        self.hits.footer = super::footer::render_footer(
+            &mut buffer,
+            layout.footer,
+            &self.footer.quota.view,
+            self.config.mouse_capture,
+            &self.config.palette,
+        );
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
@@ -139,7 +146,7 @@ impl ClientShellState {
         }
         render::render_mode_bar(
             &mut buffer,
-            Rect::new(0, 0, cols, rows),
+            Rect::new(0, 0, cols, rows.saturating_sub(layout.footer.height)),
             self.mode,
             None,
             self.endpoint_error.as_deref(),
@@ -257,6 +264,23 @@ impl ClientShellState {
                 ),
             },
         );
+        // While the footer's top edge is dragged the bar is previewed at its new height over the
+        // panes; the panes resize once, on release.
+        let footer_area = self.footer_render_area(&layout, (cols, rows));
+        self.hits.footer = super::footer::render_footer(
+            &mut buffer,
+            footer_area,
+            &self.footer.quota.view,
+            self.config.mouse_capture,
+            &self.config.palette,
+        );
+        let pane_blit_area = Rect {
+            height: layout
+                .pane_surface
+                .height
+                .min(footer_area.y.saturating_sub(layout.pane_surface.y)),
+            ..layout.pane_surface
+        };
         // Compact replaces the pane surface with summaries; the surface keeps arriving so the
         // full layout is current the moment the user returns to it.
         let overview = self.terminal_overview.options.mode == OverviewMode::Compact;
@@ -392,10 +416,13 @@ impl ClientShellState {
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
         if !overview {
-            blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+            blit_pane_surface(&mut frame, &surface.frame, pane_blit_area);
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
+        if footer_area != layout.footer {
+            occlusion.cover(footer_area);
+        }
         let has_selection = self
             .selection
             .as_ref()
@@ -523,6 +550,8 @@ impl ClientShellState {
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         self.hits.notification_toast = Rect::default();
+        // Toasts and banners sit above the footer, not on it.
+        let above_footer = Rect::new(0, 0, cols, rows.saturating_sub(layout.footer.height));
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
             .endpoints
@@ -539,7 +568,7 @@ impl ClientShellState {
             let mut composed = frame.to_ratatui_buffer()?;
             if let Some(diagnostic) = self.config_diagnostic.as_deref() {
                 let diagnostic_area = if layout.mobile_header.is_empty() {
-                    Rect::new(0, 0, cols, rows)
+                    above_footer
                 } else {
                     layout.pane_surface
                 };
@@ -554,7 +583,7 @@ impl ClientShellState {
             let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
                 occlusion.cover(endpoint_notices::render_lifecycle_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    above_footer,
                     label,
                     *status,
                     u16::from(has_config_diagnostic) + layout.mobile_header.height,
@@ -566,7 +595,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        above_footer,
                         notice,
                         u16::from(has_config_diagnostic) + lifecycle_offset,
                         &self.config.palette,
@@ -574,7 +603,7 @@ impl ClientShellState {
                 } else {
                     endpoint_notices::render_mobile_banner(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        above_footer,
                         notice,
                         has_config_diagnostic || lifecycle_offset > 0,
                         &self.config.palette,
@@ -584,7 +613,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     notifications::render_visible_notification(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        above_footer,
                         notification,
                         self.config.toast_position,
                         u16::from(has_config_diagnostic) + lifecycle_offset,
@@ -593,7 +622,7 @@ impl ClientShellState {
                 } else {
                     notifications::render_mobile_notification_banner(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        above_footer,
                         notification,
                         has_config_diagnostic || lifecycle_offset > 0,
                         &self.config.palette,
@@ -708,6 +737,7 @@ impl ClientShellState {
             self.hits.panes.clear();
             self.hits.pane_splits.clear();
             self.hits.popup = None;
+            self.hits.footer = super::footer::FooterHits::default();
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         if let Some(bar) = mode_bar {

@@ -193,6 +193,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # resize_pane_right = ""  # optional, e.g. "ctrl+shift+alt+right"
 # toggle_sidebar = "prefix+b"
 # toggle_agents = "prefix+a"   # show or hide the agents section of the sidebar
+# toggle_footer = "prefix+f"   # fold the footer bar to one row, or unfold it to its last height
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
 # They are independent from focus_pane_*. Do not include prefix+, esc, enter, tab, or 1..9 here.

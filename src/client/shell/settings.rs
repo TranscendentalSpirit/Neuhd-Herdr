@@ -42,6 +42,8 @@ pub(super) const VIEW_SETTINGS_CHOICES: &[&str] = &[
     "scope: all spaces",
     "headers: minimal",
     "headers: detailed",
+    "show / hide footer",
+    "fold / unfold footer",
 ];
 
 fn indicator_index(style: crate::config::StatusIndicatorStyle) -> usize {
@@ -324,6 +326,8 @@ impl ClientShellState {
             6 => self.set_overview_scope(OverviewScope::AllSpaces, outcome),
             7 => self.set_overview_density(OverviewDensity::Minimal, outcome),
             8 => self.set_overview_density(OverviewDensity::Normal, outcome),
+            9 => self.toggle_footer_visible(outcome),
+            10 => self.toggle_footer_fold(outcome),
             _ => {}
         }
         self.refresh_settings_section_status();

@@ -22,6 +22,9 @@ impl ClientShellState {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleAgents) => {
                 self.toggle_agents_hidden(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleFooter) => {
+                self.toggle_footer_fold(outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(

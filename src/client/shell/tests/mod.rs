@@ -253,6 +253,7 @@ mod copy;
 mod docking;
 mod endpoint_requests;
 mod endpoints;
+mod footer;
 mod graphics;
 mod input_conformance;
 #[path = "input.rs"]

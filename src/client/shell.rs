@@ -17,6 +17,8 @@ mod endpoint_navigation;
 mod endpoint_notices;
 mod endpoint_sidebar;
 mod endpoints;
+mod footer;
+mod footer_quota;
 pub(super) use endpoints::*;
 mod global_menu;
 mod graphics;
