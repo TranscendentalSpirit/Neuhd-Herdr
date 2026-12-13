@@ -338,6 +338,16 @@ impl ClientShellState {
 
     pub(super) fn open_new_workspace_overlay(&mut self) {
         let source_workspace_id = self.workspace_action_id();
+        self.open_new_workspace_overlay_from(source_workspace_id, None);
+    }
+
+    /// The new space prompt, starting from `source_workspace_id`'s folder; with
+    /// `space_group` the space joins that group once it exists.
+    pub(super) fn open_new_workspace_overlay_from(
+        &mut self,
+        source_workspace_id: Option<String>,
+        space_group: Option<(ClientEndpointId, String)>,
+    ) {
         let cwd = self.snapshot.as_deref().and_then(|snapshot| {
             let workspace_id = source_workspace_id.as_deref()?;
             snapshot
@@ -358,6 +368,7 @@ impl ClientShellState {
                 source_workspace_id,
                 cwd,
                 suggested_name,
+                space_group,
             },
         }));
     }
@@ -946,16 +957,33 @@ impl ClientShellState {
                 source_workspace_id,
                 cwd,
                 suggested_name,
-            } => Some(crate::api::schema::Method::WorkspaceCreate(
-                crate::api::schema::WorkspaceCreateParams {
-                    source_workspace_id,
-                    cwd,
-                    focus: true,
-                    label: (!trimmed.is_empty() && trimmed != suggested_name)
-                        .then(|| trimmed.to_owned()),
-                    env: Default::default(),
-                },
-            )),
+                space_group,
+            } => {
+                let method = crate::api::schema::Method::WorkspaceCreate(
+                    crate::api::schema::WorkspaceCreateParams {
+                        source_workspace_id,
+                        cwd,
+                        focus: true,
+                        label: (!trimmed.is_empty() && trimmed != suggested_name)
+                            .then(|| trimmed.to_owned()),
+                        env: Default::default(),
+                    },
+                );
+                match space_group {
+                    Some((endpoint_id, group_id)) => {
+                        self.push_endpoint_method_with_kind(
+                            method,
+                            PendingEndpointKind::WorkspaceCreateInGroup {
+                                endpoint_id,
+                                group_id,
+                            },
+                            outcome,
+                        );
+                        None
+                    }
+                    None => Some(method),
+                }
+            }
             ClientRenameTarget::Workspace { workspace_id } => (!trimmed.is_empty()).then(|| {
                 crate::api::schema::Method::WorkspaceRename(
                     crate::api::schema::WorkspaceRenameParams {
@@ -1026,7 +1054,8 @@ impl ClientShellState {
             }
             target @ (ClientRenameTarget::NewSpaceGroup { .. }
             | ClientRenameTarget::SpaceGroup { .. }
-            | ClientRenameTarget::SpaceGroupSection { .. }) => {
+            | ClientRenameTarget::NewSpaceSection { .. }
+            | ClientRenameTarget::NewEmptySpaceGroup { .. }) => {
                 self.save_space_group_name(&target, trimmed, outcome);
                 None
             }

@@ -651,8 +651,10 @@ impl ClientShellState {
                 endpoint.agent_view_projection = None;
             }
         }
-        // Closed spaces leave their sidebar groups; save so a reused ID never inherits one.
-        if self.prune_space_groups(endpoint_id) {
+        // New spaces asked for from a group join it once listed; closed spaces leave their
+        // sidebar groups. Save so a reused ID never inherits a group.
+        let joined = self.apply_pending_space_group_joins(endpoint_id);
+        if self.prune_space_groups(endpoint_id) | joined {
             self.persist_chrome_preferences(&mut ClientShellInput::default());
         }
     }

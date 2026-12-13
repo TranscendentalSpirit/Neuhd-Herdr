@@ -331,12 +331,7 @@ pub(super) fn render_expanded(
         .iter()
         .map(|row| match row {
             Row::Endpoint(_) => 1,
-            Row::Group { endpoint, row } => super::space_groups::group_row_height(
-                state
-                    .space_groups
-                    .groups_for(&state.endpoints[*endpoint].endpoint_id)
-                    .get(row.group),
-            ),
+            Row::Group { .. } => 1,
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
@@ -484,22 +479,9 @@ pub(super) fn render_expanded(
                 let Some(group) = groups.get(row.group) else {
                     continue;
                 };
-                // The divider rows sit above the header; a short body drops them first.
-                let height =
-                    super::space_groups::group_row_height(Some(group)).min(body.height.max(1));
-                if y.saturating_add(height) > body.bottom() {
-                    break;
-                }
-                let (section, rect) =
-                    super::space_groups::split_group_row(body.x, y, content_width, height);
+                let height = 1;
+                let rect = Rect::new(body.x, y, content_width, height);
                 let offline = endpoint.status != ClientEndpointStatus::Online;
-                super::space_groups::render_group_section(
-                    buffer,
-                    super::space_groups::nested_rect(section, true),
-                    group,
-                    offline,
-                    palette,
-                );
                 super::space_groups::render_group_header(
                     buffer,
                     super::space_groups::nested_rect(rect, true),

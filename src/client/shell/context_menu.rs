@@ -107,12 +107,55 @@ impl ClientContextMenuOverlay {
             ],
             ClientContextMenuTarget::SpaceGroup {
                 collapsed,
-                has_section,
+                section: true,
+                can_create_space,
                 first,
                 last,
                 ..
             } => {
-                let mut items = vec![
+                // Creating comes first, so "new" is one right-click away.
+                let mut items = Vec::new();
+                if *can_create_space {
+                    items.push(item("New space here", Action::NewSpaceInGroup));
+                }
+                items.extend([
+                    item("New group in section…", Action::NewGroupInSection),
+                    item("Rename section…", Action::RenameSpaceGroup),
+                    item(
+                        if *collapsed {
+                            "Expand section"
+                        } else {
+                            "Collapse section"
+                        },
+                        Action::ToggleSpaceGroup,
+                    ),
+                ]);
+                if !first {
+                    items.push(item("Move section up", Action::MoveSpaceGroupUp));
+                }
+                if !last {
+                    items.push(item("Move section down", Action::MoveSpaceGroupDown));
+                }
+                items.push(item("Section color…", Action::SpaceGroupColorMenu));
+                items.push(item(
+                    "Remove section (keeps groups and spaces)",
+                    Action::DissolveSpaceGroup,
+                ));
+                items
+            }
+            ClientContextMenuTarget::SpaceGroup {
+                collapsed,
+                section: false,
+                can_create_space,
+                first,
+                last,
+                ..
+            } => {
+                let mut items = Vec::new();
+                if *can_create_space {
+                    items.push(item("New space here", Action::NewSpaceInGroup));
+                }
+                items.extend([
                     item("Rename group…", Action::RenameSpaceGroup),
                     item(
                         if *collapsed {
@@ -122,7 +165,7 @@ impl ClientContextMenuOverlay {
                         },
                         Action::ToggleSpaceGroup,
                     ),
-                ];
+                ]);
                 if !first {
                     items.push(item("Move group up", Action::MoveSpaceGroupUp));
                 }
@@ -130,21 +173,18 @@ impl ClientContextMenuOverlay {
                     items.push(item("Move group down", Action::MoveSpaceGroupDown));
                 }
                 items.push(item("Header color…", Action::SpaceGroupColorMenu));
-                if *has_section {
-                    items.push(item("Edit section divider…", Action::EditSpaceGroupSection));
-                    items.push(item(
-                        "Remove section divider",
-                        Action::RemoveSpaceGroupSection,
-                    ));
-                } else {
-                    items.push(item("Add section divider…", Action::EditSpaceGroupSection));
-                }
+                items.push(item("New section above…", Action::NewSpaceSection));
                 items.push(item(
                     "Dissolve group (keeps spaces)",
                     Action::DissolveSpaceGroup,
                 ));
                 items
             }
+            ClientContextMenuTarget::SpacesArea { .. } => vec![
+                item("New space", Action::NewSpaceFromSidebar),
+                item("New group…", Action::NewEmptySpaceGroup),
+                item("New section…", Action::NewSpaceSection),
+            ],
             ClientContextMenuTarget::SpaceGroupColorPicker { current, .. } => {
                 use super::space_groups::SpaceGroupColor;
                 let mark = |color: Option<SpaceGroupColor>| {
@@ -178,6 +218,7 @@ impl ClientContextMenuOverlay {
                     })
                     .collect::<Vec<_>>();
                 items.push(item("New group…", Action::NewSpaceGroup));
+                items.push(item("New section…", Action::NewSpaceSection));
                 items
             }
             ClientContextMenuTarget::OverviewCard { scope, density, .. } => vec![
@@ -399,6 +440,9 @@ impl ClientShellState {
                 group_id,
                 ..
             } => self.activate_space_group_color_action(endpoint_id, group_id, action, outcome),
+            ClientContextMenuTarget::SpacesArea { endpoint_id } => {
+                self.activate_spaces_area_action(endpoint_id, action, outcome)
+            }
             ClientContextMenuTarget::SpaceGroupPicker {
                 workspace_id,
                 choices,

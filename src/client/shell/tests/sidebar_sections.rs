@@ -308,7 +308,7 @@ fn grouped_state() -> ClientShellState {
         collapsed: false,
         members: vec![member.to_owned()],
         color: None,
-        section: None,
+        kind: super::super::space_groups::SpaceGroupKind::Group,
     };
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.footer.visible = false;

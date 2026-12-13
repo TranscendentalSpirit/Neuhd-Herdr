@@ -329,6 +329,8 @@ pub(super) enum ClientRenameTarget {
         source_workspace_id: Option<String>,
         cwd: Option<String>,
         suggested_name: String,
+        /// Opened from a group's "New space here": the space joins (endpoint, group).
+        space_group: Option<(ClientEndpointId, String)>,
     },
     Workspace {
         workspace_id: String,
@@ -368,10 +370,17 @@ pub(super) enum ClientRenameTarget {
         endpoint_id: ClientEndpointId,
         group_id: String,
     },
-    /// Labels the divider above a group; empty text keeps a plain line.
-    SpaceGroupSection {
+    /// Names a new section: above `before` (taking in the groups from there to the next
+    /// section) or last, holding `workspace_id` when one is given.
+    NewSpaceSection {
         endpoint_id: ClientEndpointId,
-        group_id: String,
+        before: Option<String>,
+        workspace_id: Option<String>,
+    },
+    /// Names a new empty group at the end of `section_id`, or above the first section.
+    NewEmptySpaceGroup {
+        endpoint_id: ClientEndpointId,
+        section_id: Option<String>,
     },
 }
 
@@ -399,8 +408,11 @@ impl ClientRenameTarget {
                 Some("organizes the sidebar only · ↵ creates the group".to_owned())
             }
             Self::SpaceGroup { .. } => Some("spaces keep running · ↵ renames".to_owned()),
-            Self::SpaceGroupSection { .. } => {
-                Some("label above a line · empty for a plain line · ↵ saves".to_owned())
+            Self::NewSpaceSection { .. } => {
+                Some("a divider that folds and holds the groups below it · ↵ creates".to_owned())
+            }
+            Self::NewEmptySpaceGroup { .. } => {
+                Some("organizes the sidebar only · ↵ creates the group".to_owned())
             }
             _ => None,
         }
@@ -674,9 +686,16 @@ pub(super) enum ClientContextMenuAction {
     SpaceGroupColorMenu,
     /// A preset header color, or `None` for the theme default.
     SetSpaceGroupColor(Option<super::space_groups::SpaceGroupColor>),
-    /// Adds or edits the decorative divider above a group.
-    EditSpaceGroupSection,
-    RemoveSpaceGroupSection,
+    /// Creates a space that joins the group or section the menu was opened on.
+    NewSpaceInGroup,
+    /// Names a new empty group at the end of the section the menu was opened on.
+    NewGroupInSection,
+    /// Names a new section: above a group, last from the spaces area, or holding a space.
+    NewSpaceSection,
+    /// Names a new empty group from the spaces area.
+    NewEmptySpaceGroup,
+    /// Opens a new space from the spaces area, like the sidebar's "new".
+    NewSpaceFromSidebar,
     /// Opens the pane menu settings; offered when every pane menu entry is hidden.
     PaneMenuSettings,
 }
@@ -730,15 +749,21 @@ pub(super) enum ClientContextMenuTarget {
         scope: OverviewScope,
         density: OverviewDensity,
     },
-    /// Actions for one named sidebar group header.
+    /// Actions for one named sidebar group or section header.
     SpaceGroup {
         endpoint_id: ClientEndpointId,
         group_id: String,
         collapsed: bool,
-        /// The group draws a divider above its header.
-        has_section: bool,
+        /// The header is a section that owns the groups below it.
+        section: bool,
+        /// The group is on the focused machine, so "New space here" can open a space in it.
+        can_create_space: bool,
         first: bool,
         last: bool,
+    },
+    /// Creation entries for the empty part of the spaces list.
+    SpacesArea {
+        endpoint_id: ClientEndpointId,
     },
     /// Destinations for "Move to group…": `choices` holds (group id, name).
     SpaceGroupPicker {
@@ -836,6 +861,11 @@ pub(super) enum PendingEndpointKind {
     IntegrationInstall,
     PrepareWorktreeCreate {
         workspace_id: String,
+    },
+    /// A space created from a group's "New space here"; it joins the group.
+    WorkspaceCreateInGroup {
+        endpoint_id: ClientEndpointId,
+        group_id: String,
     },
     PrepareWorktreeOpen {
         workspace_id: String,

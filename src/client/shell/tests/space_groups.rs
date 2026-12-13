@@ -1,7 +1,9 @@
 //! Named sidebar groups: projection, collapse, drag targets, menus, persistence, and the
 //! guarantee that organizing never asks the server to close, restart, or refocus anything.
 
-use super::super::space_groups::{SpaceGroup, SpaceGroupColor, SpaceGroupDrop, GROUP_PEEK_DWELL};
+use super::super::space_groups::{
+    SpaceGroup, SpaceGroupColor, SpaceGroupDrop, SpaceGroupKind, GROUP_PEEK_DWELL,
+};
 use super::*;
 use crate::api::schema::Method;
 use crate::client::endpoint::ProfileId;
@@ -51,7 +53,14 @@ fn group(id: &str, name: &str, members: &[&str]) -> SpaceGroup {
         collapsed: false,
         members: members.iter().map(|member| (*member).to_owned()).collect(),
         color: None,
-        section: None,
+        kind: SpaceGroupKind::Group,
+    }
+}
+
+fn section(id: &str, name: &str, members: &[&str]) -> SpaceGroup {
+    SpaceGroup {
+        kind: SpaceGroupKind::Section,
+        ..group(id, name, members)
     }
 }
 
@@ -462,7 +471,7 @@ fn menus_create_rename_fill_and_dissolve_groups_without_server_requests() {
         &mut state,
         ClientContextMenuAction::MoveToSpaceGroupMenu,
     ));
-    assert_eq!(menu_labels(&state), ["New group…"]);
+    assert_eq!(menu_labels(&state), ["New group…", "New section…"]);
     requests += server_requests(&activate(
         &mut state,
         ClientContextMenuAction::NewSpaceGroup,
@@ -488,10 +497,11 @@ fn menus_create_rename_fill_and_dissolve_groups_without_server_requests() {
     assert_eq!(
         menu_labels(&state),
         [
+            "New space here",
             "Rename group…",
             "Collapse group",
             "Header color…",
-            "Add section divider…",
+            "New section above…",
             "Dissolve group (keeps spaces)"
         ]
     );
@@ -507,7 +517,7 @@ fn menus_create_rename_fill_and_dissolve_groups_without_server_requests() {
         &mut state,
         ClientContextMenuAction::MoveToSpaceGroupMenu,
     ));
-    assert_eq!(menu_labels(&state), ["Notes", "New group…"]);
+    assert_eq!(menu_labels(&state), ["Notes", "New group…", "New section…"]);
     requests += server_requests(&activate(
         &mut state,
         ClientContextMenuAction::MoveToSpaceGroup(0),
@@ -872,101 +882,396 @@ fn hits_on_row(state: &ClientShellState, y: u16) -> usize {
         .count()
 }
 
-#[test]
-fn section_dividers_and_colors_decorate_groups_without_new_targets() {
-    let mut state = grouped_state(vec![
-        group("g1", "Backend", &["ws_1", "ws_2"]),
-        group("g2", "Frontend", &["ws_3"]),
-    ]);
-    let plain = header(&state, "g2");
-    let mut requests = 0;
+fn ids(state: &ClientShellState) -> Vec<String> {
+    groups(state).iter().map(|group| group.id.clone()).collect()
+}
 
-    // Add a labelled divider above the second group.
-    state.open_space_group_context_menu(ClientEndpointId::Local, "g2".into(), 0, 0);
-    requests += server_requests(&activate(
-        &mut state,
-        ClientContextMenuAction::EditSpaceGroupSection,
-    ));
-    requests += server_requests(&type_name(&mut state, "section divider", "  Client\twork "));
-    assert_eq!(groups(&state)[1].section.as_deref(), Some("Client work"));
-    let frame = state.compose(COLS, ROWS).expect("sectioned frame");
-    let rows = frame_rows(&frame);
-    let frontend = header(&state, "g2");
-    assert_eq!(
-        frontend.y,
-        plain.y + 2,
-        "label and line sit above the header"
+/// The first empty row of the spaces list, below every header and space.
+fn empty_spaces_row(state: &ClientShellState) -> (u16, u16) {
+    let body = state.hits.workspace_body;
+    let below = state
+        .hits
+        .space_groups
+        .iter()
+        .map(|hit| hit.rect.bottom())
+        .chain(state.hits.workspaces.iter().map(|hit| hit.rect.bottom()))
+        .max()
+        .unwrap_or(body.y);
+    let y = below + 1;
+    assert!(
+        y < state.hits.new_workspace.y && y < body.bottom(),
+        "room below the list: row {y}, body {body:?}, new {:?}",
+        state.hits.new_workspace
     );
-    assert!(rows[(frontend.y - 2) as usize].contains("Client work"));
-    assert!(rows[(frontend.y - 1) as usize].contains("───"));
-    assert!(rows[frontend.y as usize].contains("▾ Frontend"));
-    assert_eq!(
-        sidebar_order(&state)[..5],
-        ["#g1", "ws_1", "ws_2", "#g2", "ws_3"],
-        "membership and order stay put"
-    );
-    for y in [frontend.y - 2, frontend.y - 1] {
-        assert_eq!(hits_on_row(&state, y), 0, "the divider takes no clicks");
-    }
-    // Clicking the label neither toggles the group nor reaches the server.
-    requests += press_and_release(&mut state, (frontend.x + 4, frontend.y - 2));
-    assert!(!groups(&state)[1].collapsed);
-    // The header is still the "join" target.
-    let frontend = header(&state, "g2");
-    start_space_drag(&mut state, "ws_4", (frontend.x + 4, frontend.y));
-    assert_eq!(
-        group_drop(&state),
-        Some(SpaceGroupDrop::Into {
-            group_id: "g2".into()
-        })
-    );
-    release(&mut state, (frontend.x + 4, frontend.y));
-    assert_eq!(members(&state, "g2"), ["ws_3", "ws_4"]);
-
-    // Header colors come from a named preset list with a clear default.
-    state.open_space_group_context_menu(ClientEndpointId::Local, "g2".into(), 0, 0);
-    assert!(menu_labels(&state).contains(&"Edit section divider…".to_owned()));
-    requests += server_requests(&activate(
-        &mut state,
-        ClientContextMenuAction::SpaceGroupColorMenu,
-    ));
-    let labels = menu_labels(&state);
-    assert_eq!(labels[0], "✓ Default (theme)");
-    assert!(labels.contains(&"  Teal".to_owned()));
-    requests += server_requests(&activate(
-        &mut state,
-        ClientContextMenuAction::SetSpaceGroupColor(Some(SpaceGroupColor::Teal)),
-    ));
-    assert_eq!(groups(&state)[1].color, Some(SpaceGroupColor::Teal));
-    state.open_space_group_context_menu(ClientEndpointId::Local, "g2".into(), 0, 0);
-    activate(&mut state, ClientContextMenuAction::SpaceGroupColorMenu);
-    assert!(menu_labels(&state).contains(&"✓ Teal".to_owned()));
-    requests += server_requests(&activate(
-        &mut state,
-        ClientContextMenuAction::SetSpaceGroupColor(None),
-    ));
-    assert_eq!(groups(&state)[1].color, None);
-
-    // An empty label keeps a plain line; removing the divider restores the default layout.
-    state.open_space_group_context_menu(ClientEndpointId::Local, "g2".into(), 0, 0);
-    activate(&mut state, ClientContextMenuAction::EditSpaceGroupSection);
-    type_name(&mut state, "section divider", "   ");
-    state.compose(COLS, ROWS).expect("plain line frame");
-    assert_eq!(groups(&state)[1].section.as_deref(), Some(""));
-    assert_eq!(header(&state, "g2").y, plain.y + 1);
-    state.open_space_group_context_menu(ClientEndpointId::Local, "g2".into(), 0, 0);
-    requests += server_requests(&activate(
-        &mut state,
-        ClientContextMenuAction::RemoveSpaceGroupSection,
-    ));
-    state.compose(COLS, ROWS).expect("divider removed");
-    assert_eq!(groups(&state)[1].section, None);
-    assert_eq!(header(&state, "g2").y, plain.y);
-    assert_eq!(requests, 0, "decorating never sends a server request");
+    (body.x + 4, y)
 }
 
 #[test]
-fn section_dividers_survive_a_restart_scroll_with_their_group_and_shrink_first() {
+fn sections_hold_spaces_and_groups_and_fold_them_together() {
+    let mut state = grouped_state(vec![
+        group("g1", "Backend", &["ws_1", "ws_2"]),
+        section("s1", "Pool", &["ws_4"]),
+        group("g2", "Frontend", &["ws_3"]),
+    ]);
+    // Spaces in no group sit above the first section, so they never read as its members.
+    assert_eq!(
+        sidebar_order(&state),
+        ["#g1", "ws_1", "ws_2", "ws_5", "#s1", "ws_4", "#g2", "ws_3"]
+    );
+    let frame = state.compose(COLS, ROWS).expect("sectioned frame");
+    let rows = frame_rows(&frame);
+    let pool = header(&state, "s1");
+    assert!(rows[pool.y as usize].contains("▾ Pool ─"));
+    assert!(
+        rows[pool.y as usize].contains(" 2"),
+        "counts the whole section"
+    );
+    assert_eq!(hits_on_row(&state, pool.y), 1, "one row, one target");
+
+    // A click folds the section with every group it owns; nothing reaches the server.
+    assert_eq!(press_and_release(&mut state, (pool.x + 4, pool.y)), 0);
+    assert!(groups(&state)[1].collapsed);
+    assert!(
+        !groups(&state)[2].collapsed,
+        "owned groups keep their own state"
+    );
+    assert_eq!(
+        sidebar_order(&state),
+        ["#g1", "ws_1", "ws_2", "ws_5", "#s1"]
+    );
+    let frame = state.compose(COLS, ROWS).expect("folded frame");
+    assert!(frame_rows(&frame)[header(&state, "s1").y as usize].contains("▸ Pool"));
+    let pool = header(&state, "s1");
+    assert_eq!(press_and_release(&mut state, (pool.x + 4, pool.y)), 0);
+    assert_eq!(
+        sidebar_order(&state),
+        ["#g1", "ws_1", "ws_2", "ws_5", "#s1", "ws_4", "#g2", "ws_3"]
+    );
+
+    // Dropping a space on the section header moves it into the section.
+    let pool = header(&state, "s1");
+    start_space_drag(&mut state, "ws_5", (pool.x + 4, pool.y));
+    assert_eq!(
+        group_drop(&state),
+        Some(SpaceGroupDrop::Into {
+            group_id: "s1".into()
+        })
+    );
+    let outcome = release(&mut state, (pool.x + 4, pool.y));
+    assert!(members(&state, "s1").contains(&"ws_5".to_owned()));
+    assert!(moves(&outcome).iter().all(|(id, _)| id == "ws_5"));
+}
+
+#[test]
+fn a_folded_section_keeps_the_focused_space_visible() {
+    let mut snapshot = five_spaces();
+    for workspace in &mut snapshot.workspaces {
+        workspace.focused = workspace.workspace_id == "ws_3";
+    }
+    let mut pool = section("s1", "Pool", &[]);
+    pool.collapsed = true;
+    let state = state_with(snapshot, vec![pool, group("g2", "Frontend", &["ws_3"])]);
+    assert_eq!(
+        sidebar_order(&state),
+        ["ws_1", "ws_2", "ws_4", "ws_5", "#s1", "ws_3"]
+    );
+}
+
+#[test]
+fn dragging_a_section_moves_it_with_its_groups() {
+    let mut state = grouped_state(vec![
+        group("g0", "Loose", &["ws_1"]),
+        section("s1", "Work", &[]),
+        group("g1", "Api", &["ws_2"]),
+        section("s2", "Home", &[]),
+        group("g2", "Notes", &["ws_4"]),
+    ]);
+    let home = header(&state, "s2");
+    let work = header(&state, "s1");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        home.x + 4,
+        home.y,
+    )]);
+    // Over a plain group a section only lands between sections.
+    let api = header(&state, "g1");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        api.x + 4,
+        api.y,
+    )]);
+    let target = state
+        .space_groups
+        .drag
+        .as_ref()
+        .and_then(|drag| drag.target);
+    assert!(matches!(target, Some((1, _)) | Some((3, _))), "{target:?}");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        work.x + 4,
+        work.y,
+    )]);
+    assert_eq!(
+        state
+            .space_groups
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.target),
+        Some((1, work.y - 1))
+    );
+    let outcome = release(&mut state, (work.x + 4, work.y));
+    assert_eq!(server_requests(&outcome), 0);
+    assert_eq!(ids(&state), ["g0", "s2", "g2", "s1", "g1"]);
+    assert!(groups(&state).iter().all(|group| !group.collapsed));
+
+    // A plain group dragged out of a section lands where it is dropped.
+    let notes = header(&state, "g2");
+    let loose = header(&state, "g0");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        notes.x + 4,
+        notes.y,
+    )]);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        loose.x + 4,
+        loose.y,
+    )]);
+    release(&mut state, (loose.x + 4, loose.y));
+    assert_eq!(ids(&state), ["g2", "g0", "s2", "s1", "g1"]);
+
+    // The menu moves whole sections, past whole sections.
+    state.open_space_group_context_menu(ClientEndpointId::Local, "s1".into(), 0, 0);
+    assert!(!menu_actions(&state).contains(&ClientContextMenuAction::MoveSpaceGroupDown));
+    activate(&mut state, ClientContextMenuAction::MoveSpaceGroupUp);
+    assert_eq!(ids(&state), ["g2", "g0", "s1", "g1", "s2"]);
+    state.open_space_group_context_menu(ClientEndpointId::Local, "s1".into(), 0, 0);
+    assert!(!menu_actions(&state).contains(&ClientContextMenuAction::MoveSpaceGroupUp));
+}
+
+#[test]
+fn right_click_menus_create_sections_groups_and_spaces_first() {
+    let mut state = grouped_state(vec![group("g1", "Backend", &["ws_1"])]);
+    let mut requests = 0;
+
+    // A group's menu starts with "New space here" and can open a section above it.
+    let backend = header(&state, "g1");
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        backend.x + 4,
+        backend.y,
+    )]);
+    assert_eq!(menu_labels(&state)[0], "New space here");
+    requests += server_requests(&activate(
+        &mut state,
+        ClientContextMenuAction::NewSpaceSection,
+    ));
+    requests += server_requests(&type_name(&mut state, "new section", "Pool"));
+    state.compose(COLS, ROWS).expect("section created");
+    assert!(groups(&state)[0].is_section());
+    assert_eq!(groups(&state)[0].name, "Pool");
+    let pool_id = groups(&state)[0].id.clone();
+    assert_eq!(
+        ids(&state)[1],
+        "g1",
+        "the section takes in the group below it"
+    );
+
+    let pool = header(&state, &pool_id);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Right),
+        pool.x + 4,
+        pool.y,
+    )]);
+    assert_eq!(
+        menu_labels(&state),
+        [
+            "New space here",
+            "New group in section…",
+            "Rename section…",
+            "Collapse section",
+            "Section color…",
+            "Remove section (keeps groups and spaces)"
+        ]
+    );
+    requests += server_requests(&activate(
+        &mut state,
+        ClientContextMenuAction::NewGroupInSection,
+    ));
+    requests += server_requests(&type_name(&mut state, "new group", "Docs"));
+    assert_eq!(
+        groups(&state)[2].name,
+        "Docs",
+        "lands at the end of the section"
+    );
+    assert!(groups(&state)[2].members.is_empty());
+
+    // The empty part of the list offers the same creation entries.
+    state.compose(COLS, 50).expect("frame");
+    let (x, y) = empty_spaces_row(&state);
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Right), x, y)]);
+    assert_eq!(
+        menu_labels(&state),
+        ["New space", "New group…", "New section…"]
+    );
+    requests += server_requests(&activate(
+        &mut state,
+        ClientContextMenuAction::NewEmptySpaceGroup,
+    ));
+    requests += server_requests(&type_name(&mut state, "new group", "Loose"));
+    assert_eq!(groups(&state)[0].name, "Loose", "above every section");
+    state.compose(COLS, 50).expect("frame");
+    let (x, y) = empty_spaces_row(&state);
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Right), x, y)]);
+    requests += server_requests(&activate(
+        &mut state,
+        ClientContextMenuAction::NewSpaceSection,
+    ));
+    requests += server_requests(&type_name(&mut state, "new section", "  "));
+    let last = groups(&state).last().expect("section");
+    assert!(last.is_section());
+    assert_eq!(last.name, "Section 2");
+
+    // Removing a section keeps its groups and spaces.
+    state.open_space_group_context_menu(ClientEndpointId::Local, pool_id.clone(), 0, 0);
+    requests += server_requests(&activate(
+        &mut state,
+        ClientContextMenuAction::DissolveSpaceGroup,
+    ));
+    assert!(groups(&state).iter().all(|group| group.id != pool_id));
+    assert_eq!(members(&state, "g1"), ["ws_1"]);
+    assert_eq!(requests, 0, "organizing never sends a server request");
+}
+
+#[test]
+fn new_space_here_creates_a_space_that_joins_once_listed() {
+    let mut state = grouped_state(vec![
+        section("s1", "Pool", &[]),
+        group("g1", "Backend", &["ws_2"]),
+    ]);
+    // The section has no own spaces, so the new space starts from its group's space.
+    state.open_space_group_context_menu(ClientEndpointId::Local, "s1".into(), 0, 0);
+    let outcome = activate(&mut state, ClientContextMenuAction::NewSpaceInGroup);
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("new space request");
+    };
+    assert!(matches!(
+        &request.method,
+        Method::WorkspaceCreate(params) if params.source_workspace_id.as_deref() == Some("ws_2")
+    ));
+
+    // The reply can beat the snapshot: the new space waits, then joins when listed.
+    let mut outcome = ClientShellInput::default();
+    state.note_space_created_in_group(
+        ClientEndpointId::Local,
+        "s1".into(),
+        "ws_6".into(),
+        &mut outcome,
+    );
+    assert!(members(&state, "s1").is_empty());
+    let mut snapshot = five_spaces();
+    let mut created = snapshot.workspaces[4].clone();
+    created.workspace_id = "ws_6".into();
+    created.number = 6;
+    snapshot.workspaces.push(created);
+    state.set_snapshot(Box::new(snapshot));
+    assert_eq!(members(&state, "s1"), ["ws_6"]);
+    assert!(state.space_groups.pending_joins.is_empty());
+
+    // With the name prompt on, the prompt carries the group through.
+    state.config.prompt_new_workspace_name = true;
+    state.open_space_group_context_menu(ClientEndpointId::Local, "g1".into(), 0, 0);
+    assert!(
+        activate(&mut state, ClientContextMenuAction::NewSpaceInGroup)
+            .actions
+            .is_empty()
+    );
+    let outcome = type_name(&mut state, "new workspace", "fresh");
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("named new space request");
+    };
+    assert!(matches!(
+        &request.method,
+        Method::WorkspaceCreate(params)
+            if params.source_workspace_id.as_deref() == Some("ws_2")
+                && params.label.as_deref() == Some("fresh")
+    ));
+}
+
+#[test]
+fn agents_list_shows_a_divider_per_section_and_keys_follow_it() {
+    let agent = |pane: &str, workspace: &str| ClientShellAgent {
+        pane_id: pane.into(),
+        workspace_id: workspace.into(),
+        tab_id: "tab_1".into(),
+        name: Some(pane.into()),
+        display_agent: None,
+        agent: None,
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: false,
+    };
+    let mut snapshot = five_spaces();
+    snapshot.agents = vec![
+        agent("pane_a", "ws_3"),
+        agent("pane_b", "ws_1"),
+        agent("pane_c", "ws_4"),
+    ];
+    let mut state = state_with(
+        snapshot,
+        vec![
+            section("s1", "Pool", &["ws_3"]),
+            group("g1", "Notes", &["ws_4"]),
+        ],
+    );
+    state.footer.visible = false;
+    let frame = state.compose(COLS, 40).expect("agents frame");
+    let rows = frame_rows(&frame);
+    let order = state
+        .hits
+        .agents
+        .iter()
+        .map(|(_, pane_id)| pane_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["pane_b", "pane_a", "pane_c"]);
+    let snapshot = state.snapshot.as_deref().expect("snapshot");
+    assert_eq!(
+        super::super::agent_sidebar::local_agent_pane_ids(
+            snapshot,
+            state.config.agent_panel_sort,
+            groups(&state),
+        ),
+        order,
+        "numbered agent keys match the list"
+    );
+    // The divider sits between the outside agent and the section's agents.
+    let outside = state.hits.agents[0].0;
+    let inside = state.hits.agents[1].0;
+    let divider = (outside.bottom()..inside.y)
+        .find(|y| rows[*y as usize].contains("── Pool ─"))
+        .expect("section divider row");
+    assert!(state
+        .hits
+        .agents
+        .iter()
+        .all(|(rect, _)| !(rect.y <= divider && divider < rect.bottom())));
+
+    // Without sections nothing changes.
+    let plain = super::super::agent_sidebar::local_agent_pane_ids(
+        snapshot,
+        state.config.agent_panel_sort,
+        &[group("g1", "Notes", &["ws_4"])],
+    );
+    assert_eq!(plain, ["pane_a", "pane_b", "pane_c"]);
+}
+
+#[test]
+fn sections_survive_a_restart_and_machines_draw_them() {
     let path = std::env::temp_dir().join(format!(
         "herdr-space-group-sections-prefs-{}.json",
         std::process::id()
@@ -981,54 +1286,20 @@ fn section_dividers_survive_a_restart_scroll_with_their_group_and_shrink_first()
     let id = state
         .create_space_group(&local, "Backend", "ws_3")
         .expect("group");
-    assert!(state.set_space_group_color(&local, &id, Some(SpaceGroupColor::Orange)));
-    assert!(state.set_space_group_section(&local, &id, Some("Work")));
+    let pool = state
+        .create_space_section(&local, "Pool", Some(&id), Some("ws_4"))
+        .expect("section");
+    assert!(state.set_space_group_color(&local, &pool, Some(SpaceGroupColor::Orange)));
     state.persist_chrome_preferences(&mut ClientShellInput::default());
     let restored = ClientShellState::new(config());
     let saved = restored.space_groups_for(&local);
+    assert_eq!(saved.len(), 2);
+    assert!(saved[0].is_section() && !saved[1].is_section());
+    assert_eq!(saved[0].name, "Pool");
+    assert_eq!(saved[0].members, ["ws_4"]);
     assert_eq!(saved[0].color, Some(SpaceGroupColor::Orange));
-    assert_eq!(saved[0].section.as_deref(), Some("Work"));
     std::fs::remove_file(path).expect("remove preferences");
 
-    // Every group carries a divider. Short and scrolled sidebars move it with its group: a
-    // drawn header always has its label and line right above it, inside the list body.
-    let sectioned = |id: &str, name: &str, members: &[&str]| SpaceGroup {
-        section: Some(format!("{name} section")),
-        ..group(id, name, members)
-    };
-    let mut state = grouped_state(vec![
-        sectioned("g1", "One", &["ws_1"]),
-        sectioned("g2", "Two", &["ws_2"]),
-        sectioned("g3", "Three", &["ws_3"]),
-    ]);
-    let check = |state: &ClientShellState, frame: &FrameData| {
-        let text = frame_rows(frame);
-        let body = state.hits.workspace_body;
-        for hit in &state.hits.space_groups {
-            if body.height < 3 {
-                continue;
-            }
-            assert!(hit.rect.y >= body.y + 2, "a divider never leaves the body");
-            let label = groups(state)
-                .iter()
-                .find(|group| group.id == hit.group_id)
-                .and_then(|group| group.section.clone())
-                .expect("section");
-            assert!(text[(hit.rect.y - 2) as usize].contains(&label));
-        }
-    };
-    for rows in [ROWS, 16, 12] {
-        let frame = state.compose(COLS, rows).expect("short frame");
-        check(&state, &frame);
-        let body = state.hits.workspace_body;
-        state.handle_raw_events(vec![mouse(MouseEventKind::ScrollDown, body.x + 4, body.y)]);
-        let frame = state.compose(COLS, rows).expect("scrolled frame");
-        check(&state, &frame);
-    }
-}
-
-#[test]
-fn saved_machines_draw_section_dividers_above_their_groups() {
     let profile = SavedSshEndpoint {
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").expect("profile"),
         label: "Build".into(),
@@ -1040,7 +1311,6 @@ fn saved_machines_draw_section_dividers_above_their_groups() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_endpoint_catalog(&[profile]);
     state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
-    // One local space keeps the remote machine's rows well inside the list.
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
     let mut remote = five_spaces();
@@ -1048,40 +1318,28 @@ fn saved_machines_draw_section_dividers_above_their_groups() {
     state.set_endpoint_snapshot(&remote_id, Box::new(remote));
     state.space_groups.by_endpoint.insert(
         remote_id.clone(),
-        vec![group("g1", "Remote ops", &["ws_2"])],
+        vec![
+            section("s1", "On call", &[]),
+            group("g1", "Remote ops", &["ws_2"]),
+        ],
     );
-    state.compose(COLS, ROWS).expect("machines sidebar");
-    let remote_header = |state: &ClientShellState| {
+    let frame = state.compose(COLS, ROWS).expect("machines sidebar");
+    let rows = frame_rows(&frame);
+    let remote_header = |id: &str| {
         state
             .hits
             .space_groups
             .iter()
-            .find(|hit| hit.endpoint_id == remote_id)
-            .expect("remote group header")
+            .find(|hit| hit.endpoint_id == remote_id && hit.group_id == id)
+            .expect("remote header")
             .rect
     };
-    let plain = remote_header(&state);
-
-    assert!(state.set_space_group_section(&remote_id, "g1", Some("On call")));
-    let frame = state
-        .compose(COLS, ROWS)
-        .expect("sectioned machines sidebar");
-    let rows = frame_rows(&frame);
-    let sectioned = remote_header(&state);
-    assert_eq!(sectioned.y, plain.y + 2);
-    assert!(rows[(sectioned.y - 2) as usize].contains("On call"));
-    assert!(rows[(sectioned.y - 1) as usize].contains("───"));
-    assert_eq!(hits_on_row(&state, sectioned.y - 2), 0);
-    assert_eq!(hits_on_row(&state, sectioned.y - 1), 0);
-    let member = state
-        .hits
-        .workspaces
-        .iter()
-        .find(|hit| hit.endpoint_id == remote_id && hit.workspace_id == "ws_2")
-        .expect("remote member");
-    assert_eq!(member.rect.y, sectioned.y + 1);
-    let saved = state.space_groups.remote_preferences();
-    assert_eq!(saved[0].groups[0].section.as_deref(), Some("On call"));
+    let on_call = remote_header("s1");
+    assert!(rows[on_call.y as usize].contains("On call ─"));
+    assert!(remote_header("g1").y > on_call.y);
+    // Remote sections offer no "New space here": new spaces open on the focused machine.
+    state.open_space_group_context_menu(remote_id.clone(), "s1".into(), 0, 0);
+    assert_eq!(menu_labels(&state)[0], "New group in section…");
 }
 
 #[test]
@@ -1111,7 +1369,7 @@ fn grouped_sidebar_render_scale_profile() {
                             .map(|index| format!("ws_{}", index + 1))
                             .collect(),
                         color: None,
-                        section: None,
+                        kind: SpaceGroupKind::Group,
                     })
                     .collect()
             } else {

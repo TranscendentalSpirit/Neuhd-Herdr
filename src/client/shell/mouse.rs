@@ -1919,6 +1919,20 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                // The empty part of the spaces list offers new spaces, groups and sections.
+                if !self.sidebar_collapsed
+                    && super::contains(self.hits.workspace_body, point)
+                    && point.1 < self.hits.new_workspace.y
+                    && !self
+                        .hits
+                        .machines
+                        .iter()
+                        .any(|hit| super::contains(hit.rect, point))
+                {
+                    self.open_spaces_area_context_menu(mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let tab_id = self
                     .hits
                     .tabs

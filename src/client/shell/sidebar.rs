@@ -51,6 +51,7 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
+    groups: &[super::super::space_groups::SpaceGroup],
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -129,10 +130,11 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    for (index, pane_id) in super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .take(detail_content.height as usize)
-        .enumerate()
+    for (index, pane_id) in
+        super::super::agent_sidebar::local_agent_pane_ids(snapshot, config.agent_panel_sort, groups)
+            .into_iter()
+            .take(detail_content.height as usize)
+            .enumerate()
     {
         let Some(agent) = snapshot
             .agents
@@ -252,9 +254,7 @@ pub(crate) fn render_sidebar(
     let row_heights = rows
         .iter()
         .map(|row| match row {
-            SpaceRow::Group(group_row) => {
-                super::super::space_groups::group_row_height(groups.get(group_row.group))
-            }
+            SpaceRow::Group(_) => 1,
             SpaceRow::Space(entry) => snapshot
                 .workspaces
                 .get(entry.index)
@@ -317,17 +317,8 @@ pub(crate) fn render_sidebar(
                 let Some(group) = groups.get(group_row.group) else {
                     continue;
                 };
-                // The divider rows sit above the header; a short body drops them first.
-                let height = super::super::space_groups::group_row_height(Some(group))
-                    .min(body.height.max(1));
-                if y.saturating_add(height) > body.bottom() {
-                    break;
-                }
-                let (section, rect) =
-                    super::super::space_groups::split_group_row(body.x, y, content_width, height);
-                super::super::space_groups::render_group_section(
-                    buffer, section, group, false, palette,
-                );
+                let height = 1;
+                let rect = Rect::new(body.x, y, content_width, height);
                 super::super::space_groups::render_group_header(
                     buffer,
                     rect,
@@ -493,6 +484,7 @@ pub(crate) fn render_sidebar(
             ),
             snapshot,
             config,
+            groups,
             state.agent_scroll,
             hits,
         ),

@@ -542,7 +542,8 @@ impl ClientShellState {
                 | PendingEndpointKind::DockPlan { .. }
                 | PendingEndpointKind::DockCommit { .. }
                 | PendingEndpointKind::CopyMotion { .. }
-                | PendingEndpointKind::CopySearch { .. },
+                | PendingEndpointKind::CopySearch { .. }
+                | PendingEndpointKind::WorkspaceCreateInGroup { .. },
                 Err(_),
             ) => true,
         }

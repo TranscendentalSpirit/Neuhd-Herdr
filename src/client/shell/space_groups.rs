@@ -27,6 +27,8 @@ const MAX_GROUPS: usize = 64;
 const MAX_MEMBERS: usize = 512;
 /// How long a space drag rests on a collapsed group before the group opens for the drop.
 pub(super) const GROUP_PEEK_DWELL: Duration = Duration::from_millis(450);
+/// New spaces waiting to join their group; older requests drop first.
+const MAX_PENDING_JOINS: usize = 16;
 /// Columns that nest a space under its group header.
 const GROUP_INDENT: u16 = 2;
 
@@ -42,10 +44,62 @@ pub(super) struct SpaceGroup {
     /// Header color; `None` keeps the theme's default group colors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) color: Option<SpaceGroupColor>,
-    /// A decorative divider drawn above the header: `Some("")` is a plain line, any other
-    /// text is a label over the line. It moves with the group and never takes input.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) section: Option<String>,
+    /// A section is a divider that owns the plain groups after it, up to the next section,
+    /// and can hold spaces of its own. Collapsing it hides everything it owns.
+    #[serde(skip_serializing_if = "SpaceGroupKind::is_group")]
+    pub(super) kind: SpaceGroupKind,
+}
+
+impl SpaceGroup {
+    pub(super) fn is_section(&self) -> bool {
+        self.kind == SpaceGroupKind::Section
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SpaceGroupKind {
+    #[default]
+    Group,
+    Section,
+}
+
+impl SpaceGroupKind {
+    fn is_group(&self) -> bool {
+        *self == Self::Group
+    }
+}
+
+/// The entries a section owns: the section itself and the plain groups after it, up to the
+/// next section. A plain group owns only itself.
+pub(super) fn section_span(groups: &[SpaceGroup], index: usize) -> std::ops::Range<usize> {
+    if !groups.get(index).is_some_and(SpaceGroup::is_section) {
+        return index..(index + 1).min(groups.len());
+    }
+    let end = groups
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+        .find(|(_, group)| group.is_section())
+        .map_or(groups.len(), |(next, _)| next);
+    index..end
+}
+
+/// The section an entry sits in, the entry itself when it is a section.
+pub(super) fn section_of(groups: &[SpaceGroup], index: usize) -> Option<usize> {
+    groups
+        .get(..=index)?
+        .iter()
+        .rposition(SpaceGroup::is_section)
+}
+
+/// Where a new plain group goes when nothing asks for a section: after the last plain group
+/// above the first section, so it never joins a section by accident.
+fn unsectioned_end(groups: &[SpaceGroup]) -> usize {
+    groups
+        .iter()
+        .position(SpaceGroup::is_section)
+        .unwrap_or(groups.len())
 }
 
 /// Preset group header colors. Each one names a theme palette role, so it follows the theme.
@@ -124,8 +178,40 @@ where
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value
         .as_array()
-        .map(|entries| sanitize_groups(entries.iter().filter_map(group_from_value).collect()))
+        .map(|entries| sanitize_groups(entries.iter().flat_map(groups_from_value).collect()))
         .unwrap_or_default())
+}
+
+/// One saved entry. An older save could hang a decorative divider (`section`) above a group;
+/// that divider loads as a real section right before the group, so the sidebar looks the
+/// same and the divider now folds and owns the groups under it.
+fn groups_from_value(value: &serde_json::Value) -> Vec<SpaceGroup> {
+    let Some(group) = group_from_value(value) else {
+        return Vec::new();
+    };
+    let legacy_divider = value
+        .get("section")
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| !group.is_section())
+        .map(clean_section_label);
+    match legacy_divider {
+        Some(label) => vec![
+            SpaceGroup {
+                id: String::new(),
+                name: if label.is_empty() {
+                    "Section".to_owned()
+                } else {
+                    label
+                },
+                collapsed: false,
+                members: Vec::new(),
+                color: group.color,
+                kind: SpaceGroupKind::Section,
+            },
+            group,
+        ],
+        None => vec![group],
+    }
 }
 
 fn group_from_value(value: &serde_json::Value) -> Option<SpaceGroup> {
@@ -157,10 +243,10 @@ fn group_from_value(value: &serde_json::Value) -> Option<SpaceGroup> {
             .get("color")
             .and_then(serde_json::Value::as_str)
             .and_then(SpaceGroupColor::from_id),
-        section: object
-            .get("section")
-            .and_then(serde_json::Value::as_str)
-            .map(clean_section_label),
+        kind: match object.get("kind").and_then(serde_json::Value::as_str) {
+            Some("section") => SpaceGroupKind::Section,
+            _ => SpaceGroupKind::Group,
+        },
     })
 }
 
@@ -170,9 +256,13 @@ pub(super) fn sanitize_groups(groups: Vec<SpaceGroup>) -> Vec<SpaceGroup> {
     let mut claimed = HashSet::new();
     let mut result: Vec<SpaceGroup> = Vec::new();
     for mut group in groups.into_iter().take(MAX_GROUPS) {
-        group.name =
-            clean_group_name(&group.name).unwrap_or_else(|| default_group_name(result.len() + 1));
-        group.section = group.section.as_deref().map(clean_section_label);
+        group.name = clean_group_name(&group.name).unwrap_or_else(|| {
+            if group.is_section() {
+                default_section_name(result.len() + 1)
+            } else {
+                default_group_name(result.len() + 1)
+            }
+        });
         group
             .members
             .retain(|member| !member.is_empty() && claimed.insert(member.clone()));
@@ -214,6 +304,10 @@ pub(super) fn clean_section_label(label: &str) -> String {
 
 pub(super) fn default_group_name(number: usize) -> String {
     format!("Group {number}")
+}
+
+pub(super) fn default_section_name(number: usize) -> String {
+    format!("Section {number}")
 }
 
 fn fresh_group_id(groups: &[SpaceGroup]) -> String {
@@ -290,6 +384,9 @@ pub(super) struct SpaceGroupsState {
     /// the drag ends unless the space lands in them.
     pub(super) peeked: Vec<String>,
     peek_pending: Option<(String, Instant)>,
+    /// New spaces asked for from a group menu: (endpoint, group, workspace) that join the
+    /// group once the endpoint's snapshot lists the workspace.
+    pub(super) pending_joins: Vec<(ClientEndpointId, String, String)>,
 }
 
 impl SpaceGroupsState {
@@ -508,24 +605,85 @@ pub(super) fn space_rows(
     }
     let grouped = grouped_units(snapshot, worktree_collapsed, groups);
     let mut rows = Vec::with_capacity(snapshot.workspaces.len() + groups.len());
-    for (index, (group, units)) in groups.iter().zip(&grouped.groups).enumerate() {
+    // Count, most urgent status and the focused space (with the entry that holds it) over
+    // a run of entries.
+    let summarize = |entries: std::ops::Range<usize>| {
         let mut members = 0usize;
         let mut status: Option<AgentStatus> = None;
         let mut focused = None;
-        for member in units.iter().flat_map(|unit| unit.members.iter().copied()) {
-            let Some(workspace) = snapshot.workspaces.get(member) else {
+        for entry in entries {
+            let Some(units) = grouped.groups.get(entry) else {
                 continue;
             };
-            members += 1;
-            if status.is_none_or(|current| {
-                status_priority(workspace.agent_status) > status_priority(current)
-            }) {
-                status = Some(workspace.agent_status);
-            }
-            if workspace.focused && focused.is_none() {
-                focused = Some(member);
+            for member in units.iter().flat_map(|unit| unit.members.iter().copied()) {
+                let Some(workspace) = snapshot.workspaces.get(member) else {
+                    continue;
+                };
+                members += 1;
+                if status.is_none_or(|current| {
+                    status_priority(workspace.agent_status) > status_priority(current)
+                }) {
+                    status = Some(workspace.agent_status);
+                }
+                if workspace.focused && focused.is_none() {
+                    focused = Some((member, entry));
+                }
             }
         }
+        (members, status, focused)
+    };
+    // Inside a collapsed section: its plain groups are hidden with it.
+    let mut hidden = false;
+    // Spaces in no group sit above the first section, so they never look like its members.
+    let mut root = Some(grouped.root);
+    let root_rows = |root: Vec<sidebar::WorkspaceUnit>| {
+        root.into_iter()
+            .flat_map(|unit| unit.entries)
+            .map(SpaceRow::Space)
+    };
+    for (index, (group, units)) in groups.iter().zip(&grouped.groups).enumerate() {
+        if group.is_section() {
+            if let Some(root) = root.take() {
+                rows.extend(root_rows(root));
+            }
+            let (members, status, focused) = summarize(section_span(groups, index));
+            let open = !group.collapsed || peeked.contains(&group.id);
+            hidden = !open;
+            rows.push(SpaceRow::Group(GroupRow {
+                group: index,
+                members,
+                status: status.unwrap_or(AgentStatus::Unknown),
+                collapsed: !open,
+                holds_focus: focused.is_some(),
+            }));
+            if open {
+                rows.extend(
+                    units
+                        .iter()
+                        .flat_map(|unit| unit.entries.iter())
+                        .map(|entry| {
+                            SpaceRow::Space(WorkspaceEntry {
+                                space_group: Some(index),
+                                ..*entry
+                            })
+                        }),
+                );
+            } else if let Some((focused, owner)) = focused {
+                // Collapsing never hides where the user is working.
+                rows.push(SpaceRow::Space(WorkspaceEntry {
+                    index: focused,
+                    indented: false,
+                    last_child: false,
+                    space_group: Some(owner),
+                }));
+            }
+            continue;
+        }
+        if hidden {
+            continue;
+        }
+        let (members, status, focused) = summarize(index..index + 1);
+        let focused = focused.map(|(member, _)| member);
         let open = !group.collapsed || peeked.contains(&group.id);
         rows.push(SpaceRow::Group(GroupRow {
             group: index,
@@ -556,14 +714,28 @@ pub(super) fn space_rows(
             }));
         }
     }
-    rows.extend(
-        grouped
-            .root
-            .into_iter()
-            .flat_map(|unit| unit.entries)
-            .map(SpaceRow::Space),
-    );
+    if let Some(root) = root {
+        rows.extend(root_rows(root));
+    }
     rows
+}
+
+/// For each space, the section it sits in: as a section's own member or in a group the
+/// section owns. Spaces outside every section are absent. Empty without sections.
+pub(super) fn space_sections(groups: &[SpaceGroup]) -> HashMap<&str, usize> {
+    let mut sections = HashMap::new();
+    if !groups.iter().any(SpaceGroup::is_section) {
+        return sections;
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let Some(section) = section_of(groups, index) else {
+            continue;
+        };
+        for member in &group.members {
+            sections.entry(member.as_str()).or_insert(section);
+        }
+    }
+    sections
 }
 
 /// Blank rows after each row: groups are set apart, a header hugs its first space, and
@@ -580,27 +752,6 @@ pub(super) fn row_gaps(rows: &[SpaceRow], row_gap: u16) -> Vec<u16> {
             }
         })
         .collect()
-}
-
-/// Rows a group header takes, its section divider included: a label over a line, a bare
-/// line, or just the header.
-pub(super) fn group_row_height(group: Option<&SpaceGroup>) -> u16 {
-    1 + match group.and_then(|group| group.section.as_deref()) {
-        None => 0,
-        Some("") => 1,
-        Some(_) => 2,
-    }
-}
-
-/// Splits a group row drawn at `y` with `height` rows into its section area and its header
-/// row. The header is always the last row, so a row cut short by a tiny sidebar drops the
-/// section first and the header stays clickable.
-pub(super) fn split_group_row(x: u16, y: u16, width: u16, height: u16) -> (Rect, Rect) {
-    let section = height.saturating_sub(1);
-    (
-        Rect::new(x, y, width, section),
-        Rect::new(x, y.saturating_add(section), width, 1),
-    )
 }
 
 pub(super) fn nested_rect(rect: Rect, nested: bool) -> Rect {
@@ -633,6 +784,10 @@ pub(super) fn render_group_header(
     palette: &Palette,
 ) {
     if rect.width < 2 || rect.height == 0 {
+        return;
+    }
+    if group.is_section() {
+        render_section_header(buffer, rect, group, row, look, indicators, palette);
         return;
     }
     if look.drop_into || look.dragged {
@@ -720,47 +875,95 @@ pub(super) fn render_group_header(
     }
 }
 
-/// Draws a group's section divider in `rect`, the rows above its header: the clipped label,
-/// then a plain line. It is decoration only and records no hit target. With one row only the
-/// line is drawn.
-pub(super) fn render_group_section(
+/// Draws a section header: `▾ NAME ──────── count`, a divider that folds. A collapsed section
+/// adds the most urgent status among everything it owns, like a collapsed group.
+fn render_section_header(
     buffer: &mut Buffer,
     rect: Rect,
     group: &SpaceGroup,
-    dim: bool,
+    row: &GroupRow,
+    look: GroupHeaderLook,
+    indicators: crate::config::StatusIndicatorStyle,
     palette: &Palette,
 ) {
-    let Some(label) = group.section.as_deref() else {
-        return;
-    };
-    if rect.width < 3 || rect.height == 0 {
-        return;
+    if look.drop_into || look.dragged {
+        buffer.set_style(rect, Style::default().bg(palette.surface1));
     }
     let color = group.color.map(|color| color.color(palette));
-    // Same columns as the header: one in from the left, one short of the right.
-    let x = rect.x + 1;
-    let width = rect.width - 2;
-    if !label.is_empty() && rect.height >= 2 {
-        put_text(
-            buffer,
-            x,
-            rect.y,
-            width,
-            label,
-            Style::default()
-                .fg(color.unwrap_or(palette.overlay1))
-                .add_modifier(Modifier::BOLD),
-        );
-    }
     put_text(
         buffer,
-        x,
-        rect.bottom() - 1,
-        width,
-        &"─".repeat(usize::from(width)),
-        Style::default().fg(color.unwrap_or(palette.surface1)),
+        rect.x + 1,
+        rect.y,
+        1,
+        if row.collapsed { "▸" } else { "▾" },
+        Style::default().fg(color.unwrap_or(palette.accent)),
     );
-    if dim {
+    let name_x = rect.x.saturating_add(3);
+    let mut right = rect.right().saturating_sub(1);
+    let tail = if look.drop_into {
+        "move into".to_owned()
+    } else {
+        row.members.to_string()
+    };
+    let tail_width = display_width(&tail);
+    if right.saturating_sub(tail_width) > name_x {
+        right -= tail_width;
+        put_text(
+            buffer,
+            right,
+            rect.y,
+            tail_width,
+            &tail,
+            if look.drop_into {
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette.overlay0)
+            },
+        );
+    }
+    if !look.drop_into && row.collapsed && row.members > 0 {
+        let icon = status_icon(row.status, indicators);
+        let width = display_width(icon);
+        if right.saturating_sub(width + 1) > name_x {
+            right -= width + 1;
+            put_text(
+                buffer,
+                right,
+                rect.y,
+                width,
+                icon,
+                Style::default().fg(status_color(row.status, palette)),
+            );
+        }
+    }
+    // Name, then the divider line up to the count.
+    let room = right.saturating_sub(1).saturating_sub(name_x);
+    let name_width = display_width(&group.name).min(room);
+    put_text(
+        buffer,
+        name_x,
+        rect.y,
+        room,
+        &group.name,
+        Style::default()
+            .fg(color.unwrap_or(palette.text))
+            .add_modifier(Modifier::BOLD),
+    );
+    let line_x = name_x.saturating_add(name_width).saturating_add(1);
+    let line_width = right.saturating_sub(1).saturating_sub(line_x);
+    if line_width > 0 {
+        put_text(
+            buffer,
+            line_x,
+            rect.y,
+            line_width,
+            &"─".repeat(usize::from(line_width)),
+            Style::default().fg(color.unwrap_or(palette.surface1)),
+        );
+    }
+    if look.dim {
         buffer.set_style(
             rect,
             Style::default()
@@ -1065,12 +1268,35 @@ impl ClientShellState {
         true
     }
 
-    /// Creates a group at the end of the group list holding `workspace_id`.
+    /// Creates a group holding `workspace_id`. It stays in the section the space is in, and
+    /// otherwise lands above the first section so it never joins one by accident.
     pub(super) fn create_space_group(
         &mut self,
         endpoint_id: &ClientEndpointId,
         name: &str,
         workspace_id: &str,
+    ) -> Option<String> {
+        let groups = self.space_groups_for(endpoint_id);
+        let at = groups
+            .iter()
+            .position(|group| group.members.iter().any(|member| member == workspace_id))
+            .and_then(|owner| section_of(groups, owner))
+            .map_or_else(
+                || unsectioned_end(groups),
+                |section| section_span(groups, section).end,
+            );
+        let id = self.insert_space_entry(endpoint_id, name, SpaceGroupKind::Group, at)?;
+        self.assign_space_group(endpoint_id, workspace_id, Some(&id));
+        Some(id)
+    }
+
+    /// Inserts an empty group or section before the entry now at `at` (clamped to the end).
+    pub(super) fn insert_space_entry(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        name: &str,
+        kind: SpaceGroupKind,
+        at: usize,
     ) -> Option<String> {
         let groups = self
             .space_groups
@@ -1081,17 +1307,62 @@ impl ClientShellState {
             return None;
         }
         let id = fresh_group_id(groups);
-        let name = clean_group_name(name).unwrap_or_else(|| default_group_name(groups.len() + 1));
-        groups.push(SpaceGroup {
-            id: id.clone(),
-            name,
-            collapsed: false,
-            members: Vec::new(),
-            color: None,
-            section: None,
+        let name = clean_group_name(name).unwrap_or_else(|| match kind {
+            SpaceGroupKind::Group => default_group_name(groups.len() + 1),
+            SpaceGroupKind::Section => {
+                default_section_name(groups.iter().filter(|group| group.is_section()).count() + 1)
+            }
         });
-        self.assign_space_group(endpoint_id, workspace_id, Some(&id));
+        groups.insert(
+            at.min(groups.len()),
+            SpaceGroup {
+                id: id.clone(),
+                name,
+                collapsed: false,
+                members: Vec::new(),
+                color: None,
+                kind,
+            },
+        );
         Some(id)
+    }
+
+    /// Creates a section. With `before`, it starts right above that entry and takes in the
+    /// groups from there to the next section; otherwise it goes last. With `workspace_id`,
+    /// that space moves into the new section.
+    pub(super) fn create_space_section(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        name: &str,
+        before: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Option<String> {
+        let groups = self.space_groups_for(endpoint_id);
+        let at = before
+            .and_then(|before| groups.iter().position(|group| group.id == before))
+            .unwrap_or(groups.len());
+        let id = self.insert_space_entry(endpoint_id, name, SpaceGroupKind::Section, at)?;
+        if let Some(workspace_id) = workspace_id {
+            self.assign_space_group(endpoint_id, workspace_id, Some(&id));
+        }
+        Some(id)
+    }
+
+    /// Creates an empty plain group at the end of `section_id`, or above the first section.
+    pub(super) fn create_empty_space_group(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        name: &str,
+        section_id: Option<&str>,
+    ) -> Option<String> {
+        let groups = self.space_groups_for(endpoint_id);
+        let at = section_id
+            .and_then(|section| groups.iter().position(|group| group.id == section))
+            .map_or_else(
+                || unsectioned_end(groups),
+                |section| section_span(groups, section).end,
+            );
+        self.insert_space_entry(endpoint_id, name, SpaceGroupKind::Group, at)
     }
 
     /// Sets or resets (`None`) the group's header color.
@@ -1104,23 +1375,6 @@ impl ClientShellState {
         match self.space_group_mut(endpoint_id, group_id) {
             Some(group) if group.color != color => {
                 group.color = color;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Sets the divider above the group (empty text keeps a plain line) or removes it.
-    pub(super) fn set_space_group_section(
-        &mut self,
-        endpoint_id: &ClientEndpointId,
-        group_id: &str,
-        label: Option<&str>,
-    ) -> bool {
-        let section = label.map(clean_section_label);
-        match self.space_group_mut(endpoint_id, group_id) {
-            Some(group) if group.section != section => {
-                group.section = section;
                 true
             }
             _ => false,
@@ -1212,19 +1466,65 @@ impl ClientShellState {
         true
     }
 
+    /// Moves a section with every group it owns so the block lands before the entry now at
+    /// `insert_index`. A target inside the block itself changes nothing.
+    pub(super) fn move_space_section_to(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        section_id: &str,
+        insert_index: usize,
+    ) -> bool {
+        let Some(groups) = self.space_groups.by_endpoint.get_mut(endpoint_id) else {
+            return false;
+        };
+        let Some(from) = groups.iter().position(|group| group.id == section_id) else {
+            return false;
+        };
+        let span = section_span(groups, from);
+        let insert_index = insert_index.min(groups.len());
+        if insert_index >= span.start && insert_index <= span.end {
+            return false;
+        }
+        let length = span.len();
+        let block = groups.drain(span.clone()).collect::<Vec<_>>();
+        let to = if insert_index > span.start {
+            insert_index - length
+        } else {
+            insert_index
+        };
+        groups.splice(to..to, block);
+        true
+    }
+
     fn step_space_group(
         &mut self,
         endpoint_id: &ClientEndpointId,
         group_id: &str,
         delta: isize,
     ) -> bool {
-        let Some(from) = self
-            .space_groups_for(endpoint_id)
-            .iter()
-            .position(|group| group.id == group_id)
-        else {
+        let groups = self.space_groups_for(endpoint_id);
+        let Some(from) = groups.iter().position(|group| group.id == group_id) else {
             return false;
         };
+        if groups[from].is_section() {
+            // A section steps past a whole neighboring section, never into a plain group.
+            let insert_index = if delta < 0 {
+                match from
+                    .checked_sub(1)
+                    .and_then(|above| section_of(groups, above))
+                {
+                    Some(previous) => previous,
+                    None => return false,
+                }
+            } else {
+                let next = section_span(groups, from).end;
+                if next >= groups.len() {
+                    return false;
+                }
+                section_span(groups, next).end
+            };
+            return self.move_space_section_to(endpoint_id, group_id, insert_index);
+        }
         let insert_index = if delta < 0 {
             from.saturating_sub(1)
         } else {
@@ -1629,7 +1929,8 @@ impl ClientShellState {
                         self.space_groups.press = Some(press);
                         return true;
                     }
-                    let target = self.space_group_reorder_target(&press.endpoint_id, point);
+                    let target =
+                        self.space_group_reorder_target(&press.endpoint_id, &press.group_id, point);
                     self.space_groups.drag = Some(GroupDrag {
                         endpoint_id: press.endpoint_id,
                         group_id: press.group_id,
@@ -1638,15 +1939,15 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return true;
                 }
-                let Some(endpoint_id) = self
+                let Some((endpoint_id, group_id)) = self
                     .space_groups
                     .drag
                     .as_ref()
-                    .map(|drag| drag.endpoint_id.clone())
+                    .map(|drag| (drag.endpoint_id.clone(), drag.group_id.clone()))
                 else {
                     return false;
                 };
-                let target = self.space_group_reorder_target(&endpoint_id, point);
+                let target = self.space_group_reorder_target(&endpoint_id, &group_id, point);
                 if let Some(drag) = self.space_groups.drag.as_mut() {
                     if drag.target != target {
                         drag.target = target;
@@ -1658,7 +1959,16 @@ impl ClientShellState {
             MouseEventKind::Up(MouseButton::Left) => {
                 if let Some(drag) = self.space_groups.drag.take() {
                     if let Some((index, _)) = drag.target {
-                        if self.move_space_group_to(&drag.endpoint_id, &drag.group_id, index) {
+                        let section = self
+                            .space_groups_for(&drag.endpoint_id)
+                            .iter()
+                            .any(|group| group.id == drag.group_id && group.is_section());
+                        let moved = if section {
+                            self.move_space_section_to(&drag.endpoint_id, &drag.group_id, index)
+                        } else {
+                            self.move_space_group_to(&drag.endpoint_id, &drag.group_id, index)
+                        };
+                        if moved {
                             self.persist_chrome_preferences(outcome);
                         }
                     }
@@ -1684,11 +1994,14 @@ impl ClientShellState {
         }
     }
 
-    /// Where a dragged group header would land: before the block under the upper half of
-    /// the pointer's group, after it for the lower half, last below every group.
+    /// Where a dragged header would land. A plain group lands between any two entries, so
+    /// it can join or leave a section; a section lands only between sections and moves with
+    /// its groups. Before the block under the upper half of the pointer's block, after it for
+    /// the lower half, last below everything.
     fn space_group_reorder_target(
         &self,
         endpoint_id: &ClientEndpointId,
+        group_id: &str,
         point: (u16, u16),
     ) -> Option<(usize, u16)> {
         let body = self.hits.workspace_body;
@@ -1701,6 +2014,30 @@ impl ClientShellState {
             return None;
         }
         let groups = self.space_groups_for(endpoint_id);
+        let dragging_section = groups
+            .iter()
+            .any(|group| group.id == group_id && group.is_section());
+        // The lowest visible row an entry range covers: its headers and their spaces.
+        let bottom_of = |range: std::ops::Range<usize>, top: u16| {
+            let owned = |id: &str| groups[range.clone()].iter().any(|group| group.id == id);
+            self.hits
+                .space_groups
+                .iter()
+                .filter(|hit| &hit.endpoint_id == endpoint_id && owned(&hit.group_id))
+                .map(|hit| hit.rect.bottom())
+                .chain(
+                    self.hits
+                        .workspaces
+                        .iter()
+                        .filter(|space| {
+                            &space.endpoint_id == endpoint_id
+                                && space.space_group.as_deref().is_some_and(owned)
+                        })
+                        .map(|space| space.rect.bottom()),
+                )
+                .fold(top.saturating_add(1), u16::max)
+        };
+        // (insert index before, top row, bottom row, insert index after)
         let blocks = self
             .hits
             .space_groups
@@ -1708,26 +2045,27 @@ impl ClientShellState {
             .filter(|hit| &hit.endpoint_id == endpoint_id)
             .filter_map(|hit| {
                 let index = groups.iter().position(|group| group.id == hit.group_id)?;
-                let bottom = self
-                    .hits
-                    .workspaces
-                    .iter()
-                    .filter(|space| {
-                        &space.endpoint_id == endpoint_id
-                            && space.space_group.as_deref() == Some(hit.group_id.as_str())
-                    })
-                    .map(|space| space.rect.bottom())
-                    .fold(hit.rect.bottom(), u16::max);
-                Some((index, hit.rect.y, bottom))
+                if dragging_section && !groups[index].is_section() {
+                    return None;
+                }
+                // A plain group's block is its own rows; a section dragged over a section
+                // covers everything that section owns.
+                let range = if dragging_section {
+                    section_span(groups, index)
+                } else {
+                    index..index + 1
+                };
+                let bottom = bottom_of(range.clone(), hit.rect.y);
+                Some((index, hit.rect.y, bottom, range.end))
             })
             .collect::<Vec<_>>();
-        let &(first_index, first_top, _) = blocks.first()?;
-        let &(last_index, _, last_bottom) = blocks.last()?;
+        let &(first_index, first_top, _, _) = blocks.first()?;
+        let &(_, _, last_bottom, last_end) = blocks.last()?;
         let y = point.1;
         if y < first_top {
             return Some((first_index, first_top.saturating_sub(1)));
         }
-        for (position, &(index, top, bottom)) in blocks.iter().enumerate() {
+        for (position, &(index, top, bottom, end)) in blocks.iter().enumerate() {
             if y >= bottom {
                 continue;
             }
@@ -1735,11 +2073,11 @@ impl ClientShellState {
                 return Some((index, top.saturating_sub(1)));
             }
             return Some(match blocks.get(position + 1) {
-                Some(&(next_index, next_top, _)) => (next_index, next_top.saturating_sub(1)),
-                None => (index + 1, bottom),
+                Some(&(next_index, next_top, _, _)) => (next_index, next_top.saturating_sub(1)),
+                None => (end, bottom),
             });
         }
-        Some((last_index + 1, last_bottom))
+        Some((last_end, last_bottom))
     }
 
     pub(super) fn open_space_group_context_menu(
@@ -1753,11 +2091,26 @@ impl ClientShellState {
         let Some(position) = groups.iter().position(|group| group.id == group_id) else {
             return;
         };
+        let section = groups[position].is_section();
+        // A section steps between sections; a plain group steps past any entry.
+        let (first, last) = if section {
+            (
+                position
+                    .checked_sub(1)
+                    .and_then(|above| section_of(groups, above))
+                    .is_none(),
+                section_span(groups, position).end >= groups.len(),
+            )
+        } else {
+            (position == 0, position + 1 == groups.len())
+        };
         let target = ClientContextMenuTarget::SpaceGroup {
             collapsed: groups[position].collapsed,
-            has_section: groups[position].section.is_some(),
-            first: position == 0,
-            last: position + 1 == groups.len(),
+            section,
+            // New spaces are created on the machine the sidebar is focused on.
+            can_create_space: endpoint_id == self.active_endpoint_id,
+            first,
+            last,
             endpoint_id,
             group_id,
         };
@@ -1775,7 +2128,14 @@ impl ClientShellState {
             .space_groups_for(&self.active_endpoint_id)
             .iter()
             .filter(|group| current.as_deref() != Some(group.id.as_str()))
-            .map(|group| (group.id.clone(), group.name.clone()))
+            .map(|group| {
+                let name = if group.is_section() {
+                    format!("{} (section)", group.name)
+                } else {
+                    group.name.clone()
+                };
+                (group.id.clone(), name)
+            })
             .collect();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::SpaceGroupPicker {
@@ -1844,6 +2204,9 @@ impl ClientShellState {
                     },
                 }));
             }
+            ClientContextMenuAction::NewSpaceSection => {
+                self.open_new_space_section_prompt(endpoint_id, None, Some(workspace_id));
+            }
             _ => {}
         }
     }
@@ -1878,39 +2241,41 @@ impl ClientShellState {
                 }));
                 false
             }
-            ClientContextMenuAction::EditSpaceGroupSection => {
-                let Some(label) = self
-                    .space_groups_for(&endpoint_id)
-                    .iter()
-                    .find(|group| group.id == group_id)
-                    .map(|group| group.section.clone().unwrap_or_default())
-                else {
-                    return;
-                };
+            ClientContextMenuAction::NewSpaceInGroup => {
+                self.request_new_space_in_group(endpoint_id, group_id, outcome);
+                false
+            }
+            ClientContextMenuAction::NewGroupInSection => {
+                let suggested = default_group_name(self.space_groups_for(&endpoint_id).len() + 1);
                 self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                    title: "section divider",
-                    input: TextEditor::new(&label, false),
-                    target: ClientRenameTarget::SpaceGroupSection {
+                    title: "new group",
+                    input: TextEditor::new(&suggested, false),
+                    target: ClientRenameTarget::NewEmptySpaceGroup {
                         endpoint_id,
-                        group_id,
+                        section_id: Some(group_id),
                     },
                 }));
                 false
             }
-            ClientContextMenuAction::RemoveSpaceGroupSection => {
-                self.set_space_group_section(&endpoint_id, &group_id, None)
+            ClientContextMenuAction::NewSpaceSection => {
+                self.open_new_space_section_prompt(endpoint_id, Some(group_id), None);
+                false
             }
             ClientContextMenuAction::RenameSpaceGroup => {
-                let Some(name) = self
+                let Some((name, section)) = self
                     .space_groups_for(&endpoint_id)
                     .iter()
                     .find(|group| group.id == group_id)
-                    .map(|group| group.name.clone())
+                    .map(|group| (group.name.clone(), group.is_section()))
                 else {
                     return;
                 };
                 self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
-                    title: "rename group",
+                    title: if section {
+                        "rename section"
+                    } else {
+                        "rename group"
+                    },
                     input: TextEditor::new(&name, false),
                     target: ClientRenameTarget::SpaceGroup {
                         endpoint_id,
@@ -1952,7 +2317,189 @@ impl ClientShellState {
         }
     }
 
-    /// Saves the name typed for a new or renamed group, or the label of its divider.
+    /// Right-click on the empty part of the spaces list.
+    pub(super) fn open_spaces_area_context_menu(&mut self, x: u16, y: u16) {
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::SpacesArea {
+                endpoint_id: self.active_endpoint_id.clone(),
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
+    pub(super) fn activate_spaces_area_action(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        match action {
+            ClientContextMenuAction::NewSpaceFromSidebar => self.record_binding(
+                crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewWorkspace),
+                outcome,
+            ),
+            ClientContextMenuAction::NewEmptySpaceGroup => {
+                let suggested = default_group_name(self.space_groups_for(&endpoint_id).len() + 1);
+                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                    title: "new group",
+                    input: TextEditor::new(&suggested, false),
+                    target: ClientRenameTarget::NewEmptySpaceGroup {
+                        endpoint_id,
+                        section_id: None,
+                    },
+                }));
+            }
+            ClientContextMenuAction::NewSpaceSection => {
+                self.open_new_space_section_prompt(endpoint_id, None, None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks for the name of a new section; see `create_space_section` for `before` and
+    /// `workspace_id`.
+    pub(super) fn open_new_space_section_prompt(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        before: Option<String>,
+        workspace_id: Option<String>,
+    ) {
+        let suggested = default_section_name(
+            self.space_groups_for(&endpoint_id)
+                .iter()
+                .filter(|group| group.is_section())
+                .count()
+                + 1,
+        );
+        self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title: "new section",
+            input: TextEditor::new(&suggested, false),
+            target: ClientRenameTarget::NewSpaceSection {
+                endpoint_id,
+                before,
+                workspace_id,
+            },
+        }));
+    }
+
+    /// Opens a new space that joins `group_id` once the server has created it. It starts in
+    /// the folder of the group's first open space, like "new" does for the focused space.
+    pub(super) fn request_new_space_in_group(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        if endpoint_id != self.active_endpoint_id {
+            return;
+        }
+        // A section looks through its own spaces first, then the groups it owns.
+        let groups = self.space_groups_for(&endpoint_id);
+        let source_workspace_id = groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .and_then(|index| {
+                let snapshot = self.snapshot.as_deref()?;
+                groups[section_span(groups, index)]
+                    .iter()
+                    .flat_map(|group| group.members.iter())
+                    .find(|member| {
+                        snapshot
+                            .workspaces
+                            .iter()
+                            .any(|workspace| &workspace.workspace_id == *member)
+                    })
+            })
+            .cloned()
+            .or_else(|| self.workspace_action_id());
+        if self.config.prompt_new_workspace_name {
+            self.open_new_workspace_overlay_from(
+                source_workspace_id,
+                Some((endpoint_id, group_id)),
+            );
+            return;
+        }
+        self.push_endpoint_method_with_kind(
+            crate::api::schema::Method::WorkspaceCreate(
+                crate::api::schema::WorkspaceCreateParams {
+                    source_workspace_id,
+                    cwd: None,
+                    focus: true,
+                    label: None,
+                    env: Default::default(),
+                },
+            ),
+            PendingEndpointKind::WorkspaceCreateInGroup {
+                endpoint_id,
+                group_id,
+            },
+            outcome,
+        );
+    }
+
+    /// The server created a space for a group: it joins as soon as the endpoint's snapshot
+    /// lists it, so a snapshot older than the reply can never prune it straight out again.
+    pub(super) fn note_space_created_in_group(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        group_id: String,
+        workspace_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        let pending = &mut self.space_groups.pending_joins;
+        pending.retain(|(_, _, id)| *id != workspace_id);
+        pending.push((endpoint_id.clone(), group_id, workspace_id));
+        if pending.len() > MAX_PENDING_JOINS {
+            pending.remove(0);
+        }
+        if self.apply_pending_space_group_joins(&endpoint_id) {
+            self.persist_chrome_preferences(outcome);
+        }
+        outcome.repaint = true;
+    }
+
+    /// Joins pending new spaces that the endpoint's snapshot now lists. Returns whether any
+    /// membership changed.
+    pub(super) fn apply_pending_space_group_joins(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+    ) -> bool {
+        if self.space_groups.pending_joins.is_empty() {
+            return false;
+        }
+        // The endpoint's cached snapshot: it runs before the active copy is refreshed.
+        let Some(listed) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .map(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .map(|workspace| workspace.workspace_id.clone())
+                    .collect::<HashSet<_>>()
+            })
+        else {
+            return false;
+        };
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.space_groups.pending_joins)
+                .into_iter()
+                .partition(|(endpoint, _, workspace_id)| {
+                    endpoint == endpoint_id && listed.contains(workspace_id)
+                });
+        self.space_groups.pending_joins = waiting;
+        let mut changed = false;
+        for (endpoint, group_id, workspace_id) in ready {
+            changed |= self.assign_space_group(&endpoint, &workspace_id, Some(&group_id));
+        }
+        changed
+    }
+
+    /// Saves the name typed for a new or renamed group or section.
     pub(super) fn save_space_group_name(
         &mut self,
         target: &ClientRenameTarget,
@@ -1970,10 +2517,24 @@ impl ClientShellState {
                 endpoint_id,
                 group_id,
             } => self.rename_space_group(endpoint_id, group_id, name),
-            ClientRenameTarget::SpaceGroupSection {
+            ClientRenameTarget::NewSpaceSection {
                 endpoint_id,
-                group_id,
-            } => self.set_space_group_section(endpoint_id, group_id, Some(name)),
+                before,
+                workspace_id,
+            } => self
+                .create_space_section(
+                    endpoint_id,
+                    name,
+                    before.as_deref(),
+                    workspace_id.as_deref(),
+                )
+                .is_some(),
+            ClientRenameTarget::NewEmptySpaceGroup {
+                endpoint_id,
+                section_id,
+            } => self
+                .create_empty_space_group(endpoint_id, name, section_id.as_deref())
+                .is_some(),
             _ => false,
         };
         if changed {
@@ -2087,7 +2648,7 @@ mod tests {
                 collapsed: false,
                 members: vec!["w1".into(), "w1".into()],
                 color: None,
-                section: Some(" \u{7} ".into()),
+                kind: SpaceGroupKind::Group,
             },
             SpaceGroup {
                 id: "g2".into(),
@@ -2095,53 +2656,76 @@ mod tests {
                 collapsed: true,
                 members: vec!["w1".into(), "w2".into()],
                 color: Some(SpaceGroupColor::Teal),
-                section: Some("y".repeat(100)),
+                kind: SpaceGroupKind::Group,
+            },
+            SpaceGroup {
+                id: String::new(),
+                name: " \u{7} ".into(),
+                collapsed: false,
+                members: Vec::new(),
+                color: None,
+                kind: SpaceGroupKind::Section,
             },
         ]);
         assert_eq!(groups[0].name, "a b");
         assert_eq!(groups[0].members, ["w1"]);
-        assert_eq!(groups[0].section.as_deref(), Some(""));
         assert_eq!(groups[1].name.chars().count(), GROUP_NAME_MAX_CHARS);
         assert_eq!(groups[1].members, ["w2"]);
         assert_eq!(groups[1].id, "g3");
-        assert_eq!(
-            groups[1]
-                .section
-                .as_deref()
-                .map(|label| label.chars().count()),
-            Some(GROUP_NAME_MAX_CHARS)
-        );
-        assert_eq!(fresh_group_id(&groups), "g4");
+        // An unnamed section gets a section name and a fresh ID.
+        assert!(groups[2].is_section());
+        assert_eq!(groups[2].name, "Section 3");
+        assert_eq!(groups[2].id, "g4");
+        assert_eq!(fresh_group_id(&groups), "g5");
     }
 
-    #[test]
-    fn section_rows_sit_above_the_header_and_shrink_first() {
-        let mut group = SpaceGroup {
-            id: "g1".into(),
-            name: "Ops".into(),
+    fn entry(id: &str, kind: SpaceGroupKind) -> SpaceGroup {
+        SpaceGroup {
+            id: id.into(),
+            name: id.into(),
             collapsed: false,
             members: Vec::new(),
             color: None,
-            section: None,
-        };
-        assert_eq!(group_row_height(None), 1);
-        assert_eq!(group_row_height(Some(&group)), 1);
-        group.section = Some(String::new());
-        assert_eq!(group_row_height(Some(&group)), 2);
-        group.section = Some("Work".into());
-        assert_eq!(group_row_height(Some(&group)), 3);
-
-        let (section, header) = split_group_row(4, 10, 20, 3);
-        assert_eq!(section, Rect::new(4, 10, 20, 2));
-        assert_eq!(header, Rect::new(4, 12, 20, 1));
-        // A one-row sidebar keeps only the header.
-        let (section, header) = split_group_row(4, 10, 20, 1);
-        assert!(section.is_empty());
-        assert_eq!(header, Rect::new(4, 10, 20, 1));
+            kind,
+        }
     }
 
     #[test]
-    fn saved_colors_use_stable_ids_and_ignore_unknown_values() {
+    fn sections_own_the_groups_up_to_the_next_section() {
+        use SpaceGroupKind::{Group, Section};
+        let mut groups = vec![
+            entry("g0", Group),
+            entry("s1", Section),
+            entry("g2", Group),
+            entry("g3", Group),
+            entry("s4", Section),
+            entry("g5", Group),
+        ];
+        assert_eq!(section_span(&groups, 0), 0..1);
+        assert_eq!(section_span(&groups, 1), 1..4);
+        assert_eq!(section_span(&groups, 4), 4..6);
+        assert_eq!(section_of(&groups, 0), None);
+        assert_eq!(section_of(&groups, 1), Some(1));
+        assert_eq!(section_of(&groups, 3), Some(1));
+        assert_eq!(section_of(&groups, 5), Some(4));
+        assert_eq!(unsectioned_end(&groups), 1);
+
+        groups[1].members = vec!["w1".into()];
+        groups[3].members = vec!["w3".into()];
+        groups[0].members = vec!["w0".into()];
+        groups[5].members = vec!["w5".into()];
+        let sections = space_sections(&groups);
+        assert_eq!(sections.get("w1"), Some(&1));
+        assert_eq!(sections.get("w3"), Some(&1));
+        assert_eq!(sections.get("w5"), Some(&4));
+        assert_eq!(sections.get("w0"), None);
+        // Without sections nothing is sectioned.
+        assert!(space_sections(&groups[..1]).is_empty());
+        assert_eq!(unsectioned_end(&groups[..1]), 1);
+    }
+
+    #[test]
+    fn saved_colors_use_stable_ids_and_old_dividers_become_sections() {
         for color in SpaceGroupColor::ALL {
             let encoded = serde_json::to_value(color).expect("encode color");
             assert_eq!(encoded.as_str(), Some(color.id()));
@@ -2150,24 +2734,51 @@ mod tests {
         let saved = serde_json::json!([
             {"name": "A", "color": "teal", "section": "Work"},
             {"name": "B", "color": "chartreuse", "section": 7},
-            {"name": "C", "color": 3, "section": ""}
+            {"name": "C", "color": 3, "section": ""},
+            {"name": "P", "kind": "section"},
+            {"name": "D", "kind": "shelf"}
         ]);
         let groups = sanitize_groups(
             saved
                 .as_array()
                 .expect("array")
                 .iter()
-                .filter_map(group_from_value)
+                .flat_map(groups_from_value)
                 .collect(),
         );
+        let shape = groups
+            .iter()
+            .map(|group| (group.name.as_str(), group.is_section()))
+            .collect::<Vec<_>>();
+        // A labeled divider above a group becomes a section holding it; a bare one is named.
+        assert_eq!(
+            shape,
+            [
+                ("Work", true),
+                ("A", false),
+                ("B", false),
+                ("Section", true),
+                ("C", false),
+                ("P", true),
+                ("D", false),
+            ]
+        );
         assert_eq!(groups[0].color, Some(SpaceGroupColor::Teal));
-        assert_eq!(groups[0].section.as_deref(), Some("Work"));
-        assert_eq!(groups[1].color, None);
-        assert_eq!(groups[1].section, None);
+        assert_eq!(groups[1].color, Some(SpaceGroupColor::Teal));
         assert_eq!(groups[2].color, None);
-        assert_eq!(groups[2].section.as_deref(), Some(""));
-        // Defaults stay out of the saved file.
-        let plain = serde_json::to_value(&groups[1]).expect("encode group");
-        assert!(plain.get("color").is_none() && plain.get("section").is_none());
+        assert_eq!(groups[4].color, None);
+        let ids = groups
+            .iter()
+            .map(|group| group.id.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(ids.len(), groups.len());
+        // Defaults stay out of the saved file, and the old divider field is never written.
+        let plain = serde_json::to_value(&groups[2]).expect("encode group");
+        assert!(plain.get("color").is_none() && plain.get("kind").is_none());
+        assert!(plain.get("section").is_none());
+        let section = serde_json::to_value(&groups[5]).expect("encode section");
+        assert_eq!(section.get("kind"), Some(&serde_json::json!("section")));
+        // A saved section reads back as a section.
+        assert!(group_from_value(&section).is_some_and(|group| group.is_section()));
     }
 }

@@ -49,11 +49,69 @@ pub(super) fn ordered_agent_pane_ids(
         .collect()
 }
 
+/// The local agents order, each with the section its space sits in. Sections apply only to
+/// the spaces sort without an agent view: agents outside every section come first, then each
+/// section's agents in sidebar order; the spaces order holds within each part. Keys that
+/// focus agents by number use this order, so they match the list.
+pub(super) fn sectioned_agent_pane_ids(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    groups: &[super::space_groups::SpaceGroup],
+) -> Vec<(Option<usize>, String)> {
+    let ids = ordered_agent_pane_ids(snapshot, sort);
+    let sections = if sort == crate::config::AgentPanelSortConfig::Spaces
+        && snapshot.agent_view_label.is_none()
+    {
+        super::space_groups::space_sections(groups)
+    } else {
+        HashMap::new()
+    };
+    if sections.is_empty() {
+        return ids.into_iter().map(|pane_id| (None, pane_id)).collect();
+    }
+    let workspace_of = snapshot
+        .agents
+        .iter()
+        .map(|agent| (agent.pane_id.as_str(), agent.workspace_id.as_str()))
+        .collect::<HashMap<_, _>>();
+    let mut entries = ids
+        .into_iter()
+        .map(|pane_id| {
+            let section = workspace_of
+                .get(pane_id.as_str())
+                .and_then(|workspace_id| sections.get(workspace_id).copied());
+            (section, pane_id)
+        })
+        .collect::<Vec<_>>();
+    // Stable, so the spaces order holds inside each section.
+    entries.sort_by_key(|(section, _)| *section);
+    entries
+}
+
+/// Just the pane IDs of `sectioned_agent_pane_ids`.
+pub(super) fn local_agent_pane_ids(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    groups: &[super::space_groups::SpaceGroup],
+) -> Vec<String> {
+    sectioned_agent_pane_ids(snapshot, sort, groups)
+        .into_iter()
+        .map(|(_, pane_id)| pane_id)
+        .collect()
+}
+
+/// One row of the local agents list: an agent, or the divider that starts a section.
+enum PanelRow {
+    Divider(usize),
+    Agent(AgentRow),
+}
+
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    groups: &[super::space_groups::SpaceGroup],
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -67,7 +125,20 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let mut rows = Vec::new();
+    let mut current = None;
+    for (section, pane_id) in sectioned_agent_pane_ids(snapshot, config.agent_panel_sort, groups) {
+        let Some(row) = agent_row(snapshot, &pane_id, config, None) else {
+            continue;
+        };
+        if section != current {
+            current = section;
+            if let Some(section) = section {
+                rows.push(PanelRow::Divider(section));
+            }
+        }
+        rows.push(PanelRow::Agent(row));
+    }
     render_agent_list(
         buffer,
         area,
@@ -79,12 +150,62 @@ pub(super) fn render_agent_panel(
         config,
         agent_scroll,
         hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+        |row| match row {
+            PanelRow::Divider(_) => 1,
+            PanelRow::Agent(row) => row.rows.len(),
+        },
+        |buffer, rect, row, hits| match row {
+            PanelRow::Divider(section) => {
+                if let Some(group) = groups.get(*section) {
+                    render_agent_section_divider(buffer, rect, group, &config.palette);
+                }
+            }
+            PanelRow::Agent(row) => {
+                hits.agents.push((rect, row.pane_id.clone()));
+                render_agent_row(buffer, rect, row, config);
+            }
         },
     );
+}
+
+/// `── NAME ──────` above the agents of one section, in the section's color.
+fn render_agent_section_divider(
+    buffer: &mut Buffer,
+    rect: Rect,
+    group: &super::space_groups::SpaceGroup,
+    palette: &Palette,
+) {
+    if rect.width < 4 {
+        return;
+    }
+    let color = group.color.map(|color| color.color(palette));
+    let line = Style::default().fg(color.unwrap_or(palette.surface1));
+    put_text(buffer, rect.x, rect.y, 2, "──", line);
+    let name_x = rect.x + 3;
+    let room = rect.right().saturating_sub(name_x);
+    let name_width = (display_width(&group.name) as u16).min(room);
+    put_text(
+        buffer,
+        name_x,
+        rect.y,
+        room,
+        &group.name,
+        Style::default()
+            .fg(color.unwrap_or(palette.overlay0))
+            .add_modifier(Modifier::BOLD),
+    );
+    let line_x = name_x.saturating_add(name_width).saturating_add(1);
+    let line_width = rect.right().saturating_sub(line_x);
+    if line_width > 0 {
+        put_text(
+            buffer,
+            line_x,
+            rect.y,
+            line_width,
+            &"─".repeat(usize::from(line_width)),
+            line,
+        );
+    }
 }
 
 pub(super) fn render_agent_panel_header(
@@ -232,17 +353,6 @@ pub(super) fn render_agent_list<T>(
         hits.agent_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, &config.palette);
     }
-}
-
-pub(super) fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    machine: Option<&str>,
-) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
-        .collect()
 }
 
 pub(super) fn agent_row(

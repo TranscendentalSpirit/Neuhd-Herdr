@@ -854,6 +854,28 @@ impl ClientShellState {
             | PendingEndpointKind::IntegrationInstall) => {
                 return self.handle_settings_endpoint_result(kind, result);
             }
+            PendingEndpointKind::WorkspaceCreateInGroup {
+                endpoint_id,
+                group_id,
+            } => {
+                let mut outcome = ClientShellInput::default();
+                let repaint = match result {
+                    Ok(crate::api::schema::ResponseResult::WorkspaceCreated {
+                        workspace, ..
+                    }) => {
+                        self.note_space_created_in_group(
+                            endpoint_id,
+                            group_id,
+                            workspace.workspace_id,
+                            &mut outcome,
+                        );
+                        true
+                    }
+                    Ok(_) => false,
+                    Err(_) => true,
+                };
+                return (repaint || outcome.repaint, outcome.actions);
+            }
             kind => {
                 let mut outcome = ClientShellInput::default();
                 let repaint = self.handle_worktree_endpoint_result(kind, result, &mut outcome);
@@ -910,18 +932,20 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                let agents = super::agent_sidebar::local_agent_pane_ids(
                     snapshot,
                     self.config.agent_panel_sort,
+                    self.space_groups_for(&ClientEndpointId::Local),
                 );
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                let agents = super::agent_sidebar::local_agent_pane_ids(
                     snapshot,
                     self.config.agent_panel_sort,
+                    self.space_groups_for(&ClientEndpointId::Local),
                 );
                 if agents.is_empty() {
                     return None;
