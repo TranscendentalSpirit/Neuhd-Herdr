@@ -731,10 +731,37 @@ pub(super) const LEAVES: &[Leaf] = &[
     },
 ];
 
+/// `pane excerpts`: one public `pane.read` per pane, gathered client-side.
+pub(crate) struct Excerpts {
+    pub(crate) panes: Vec<String>,
+    pub(crate) source: ReadSource,
+    pub(crate) lines: u32,
+}
+
+pub(crate) const EXCERPT_DEFAULT_LINES: u32 = 20;
+
+cli_projection! {
+    pub(crate) ExcerptsProjection for Excerpts {
+        panes => Field::new(Vec::new()).input(Input::<Vec<String>>::positional("pane_id", 0, |slot, value| {
+            slot.push(crate::cli::normalize_pane_id(value)); Ok(())
+        }).value_name("PANE_ID").configure(|arg| arg.num_args(1..).required(true).allow_hyphen_values(false))),
+        source => Field::new(ReadSource::Recent).input(read_source(false)),
+        lines => Field::new(EXCERPT_DEFAULT_LINES).input(Input::value("lines", "N", |slot, value| {
+            *slot = crate::cli::parse_u32_flag("--lines", value)?; Ok(())
+        }).help("Lines to keep from the end of each pane (default: 20)")),
+    }
+}
+
 pub(super) fn command() -> Command {
     Command::new("pane")
         .about("Control terminal panes")
         .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommand(
+            projection::command("excerpts", ExcerptsProjection::arguments())
+                .about("Read the tail of several panes at once")
+                .override_usage("herdr pane excerpts <PANE_ID>... [OPTIONS]")
+                .after_help("Runs pane.read for each pane and prints one JSON object keyed by pane id, holding each pane's read result or its error. Exits 1 if any pane failed."),
+        )
 }
 
 #[cfg(test)]

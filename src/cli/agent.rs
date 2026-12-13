@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentStatus, AgentTarget, AgentViewClearParams, AgentViewSetParams, AgentWaitParams,
+    EmptyParams, ErrorBody, ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -52,6 +52,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
     match operation {
         Operation::List(filter) => agent_list(filter),
         Operation::WaitAny(params) => agent_wait_any(params),
+        Operation::PromptMany(params) => agent_prompt_many(params),
+        Operation::ViewSet(params) => agent_view_set(params),
+        Operation::ViewClear(params) => agent_view_clear(params),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -401,6 +404,108 @@ fn agent_wait_any(params: bindings::WaitAny) -> std::io::Result<i32> {
         Ok(response) => super::print_response(&response?),
         Err(_) => Ok(1),
     }
+}
+
+fn agent_view_set(params: AgentViewSetParams) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:view:set".into(),
+        method: Method::AgentViewSet(params),
+    })?)
+}
+
+fn agent_view_clear(params: AgentViewClearParams) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:view:clear".into(),
+        method: Method::AgentViewClear(params),
+    })?)
+}
+
+fn agent_prompt_many(params: bindings::PromptMany) -> std::io::Result<i32> {
+    let bindings::PromptMany {
+        text,
+        statuses,
+        dry_run,
+    } = params;
+    let mut listed = super::send_request(&Request {
+        id: "cli:agent:prompt-many:list".into(),
+        method: Method::AgentList(EmptyParams::default()),
+    })?;
+    if listed.get("error").is_some() {
+        return super::print_response(&listed);
+    }
+    retain_agents_with_status(&mut listed, &statuses);
+    let targets = prompt_many_targets(&listed);
+    if dry_run {
+        return super::print_response(&serde_json::json!({
+            "dry_run": true,
+            "targets": targets,
+        }));
+    }
+
+    let mut results = Vec::with_capacity(targets.len());
+    let mut failed = 0usize;
+    for target in &targets {
+        let Some(pane_id) = target["pane_id"].as_str() else {
+            continue;
+        };
+        let outcome = super::send_request(&Request {
+            id: "cli:agent:prompt-many".into(),
+            method: Method::AgentPrompt(AgentPromptParams {
+                target: pane_id.to_owned(),
+                text: text.clone(),
+                wait: None,
+            }),
+        });
+        let mut entry = target.clone();
+        match outcome {
+            Ok(response) if response.get("error").is_none() => {
+                entry["ok"] = true.into();
+                entry["response"] = response;
+            }
+            Ok(response) => {
+                failed += 1;
+                entry["ok"] = false.into();
+                entry["error"] = response["error"].clone();
+            }
+            Err(error) => {
+                failed += 1;
+                entry["ok"] = false.into();
+                entry["error"] = serde_json::json!({
+                    "code": "agent_prompt_many_transport_failed",
+                    "message": error.to_string(),
+                });
+            }
+        }
+        results.push(entry);
+    }
+    let summary = serde_json::json!({
+        "results": results,
+        "sent": results.len() - failed,
+        "failed": failed,
+    });
+    println!("{summary}");
+    Ok(i32::from(failed > 0))
+}
+
+/// Identity of each listed agent: the public pane id `agent.prompt` accepts as a target.
+fn prompt_many_targets(listed: &serde_json::Value) -> Vec<serde_json::Value> {
+    listed["result"]["agents"]
+        .as_array()
+        .map(|agents| {
+            agents
+                .iter()
+                .filter(|agent| agent["pane_id"].is_string())
+                .map(|agent| {
+                    serde_json::json!({
+                        "pane_id": agent["pane_id"],
+                        "name": agent["name"],
+                        "agent": agent["agent"],
+                        "agent_status": agent["agent_status"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn agent_get(params: AgentTarget) -> std::io::Result<i32> {

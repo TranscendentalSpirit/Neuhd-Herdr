@@ -492,6 +492,23 @@ impl HeadlessServer {
     }
 }
 
+#[cfg(test)]
+impl NativeGraphics {
+    /// Seeds per-client records so teardown tests can prove none survive.
+    pub(super) fn seed_client_for_test(&mut self, id: u64) {
+        self.disabled.insert(id);
+        self.source_retries.insert(id, Instant::now());
+        self.acknowledged_slots.insert(id, HashMap::new());
+    }
+
+    pub(super) fn mentions_client(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
+            || self.disabled.contains(&id)
+            || self.source_retries.contains_key(&id)
+            || self.acknowledged_slots.contains_key(&id)
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

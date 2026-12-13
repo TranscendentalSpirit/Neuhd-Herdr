@@ -3,8 +3,11 @@ pub(crate) mod bindings;
 use clap::ArgMatches;
 
 use super::projection::ParseError;
+use crate::api::schema::common::ReadIntent;
 use crate::api::schema::panes::{PaneMetadataProjection, PaneMoveProjection, PaneSwapProjection};
-use crate::api::schema::{Method, PaneDirection, PaneMoveDestination};
+use crate::api::schema::{
+    Method, PaneDirection, PaneMoveDestination, PaneReadParams, ReadFormat, Request,
+};
 
 pub(crate) fn command() -> clap::Command {
     bindings::command()
@@ -20,6 +23,9 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         command().print_help()?;
         println!();
         return Ok(0);
+    }
+    if name == "excerpts" {
+        return run_excerpts(&args[1..]);
     }
     let Some(leaf) = bindings::LEAVES.iter().find(|leaf| leaf.name == name) else {
         if let Err(error) = command().no_binary_name(true).try_get_matches_from(args) {
@@ -51,6 +57,63 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
             }
         }
     }
+}
+
+fn run_excerpts(args: &[String]) -> std::io::Result<i32> {
+    let excerpts = match super::projection::parse(
+        command().bin_name("herdr pane"),
+        &[&["excerpts".to_owned()], args].concat(),
+        |matches| {
+            let matches = matches
+                .subcommand_matches("excerpts")
+                .ok_or_else(|| ParseError::Usage("missing pane excerpts command".into()))?;
+            bindings::ExcerptsProjection::from_matches(matches)
+        },
+    ) {
+        Ok(excerpts) => excerpts,
+        Err(ParseError::Io(error)) => return Err(error),
+        Err(ParseError::Usage(message)) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+        Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
+    };
+    let mut panes = excerpts.panes;
+    let mut seen = std::collections::HashSet::new();
+    panes.retain(|pane| seen.insert(pane.clone()));
+
+    let mut by_pane = serde_json::Map::new();
+    let mut failed = false;
+    for pane_id in panes {
+        let outcome = super::send_request(&Request {
+            id: "cli:pane:excerpts".into(),
+            method: Method::PaneRead(PaneReadParams {
+                pane_id: pane_id.clone(),
+                source: excerpts.source,
+                lines: Some(excerpts.lines),
+                format: ReadFormat::Text,
+                strip_ansi: true,
+                intent: ReadIntent::Interactive,
+            }),
+        });
+        let entry = match outcome {
+            Ok(response) if response.get("error").is_none() => response["result"]["read"].clone(),
+            Ok(response) => {
+                failed = true;
+                serde_json::json!({ "error": response["error"] })
+            }
+            Err(error) => {
+                failed = true;
+                serde_json::json!({ "error": {
+                    "code": "pane_excerpts_transport_failed",
+                    "message": error.to_string(),
+                } })
+            }
+        };
+        by_pane.insert(pane_id, entry);
+    }
+    println!("{}", serde_json::Value::Object(by_pane));
+    Ok(i32::from(failed))
 }
 
 fn last_index(matches: &ArgMatches, names: &[&str]) -> Option<usize> {
@@ -200,6 +263,27 @@ fn metadata(matches: &ArgMatches) -> Result<Method, ParseError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn excerpts_parses_panes_and_defaults() {
+        let parse = |args: &[&str]| {
+            crate::cli::projection::parse(
+                super::command(),
+                &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                |matches| {
+                    let matches = matches.subcommand_matches("excerpts").unwrap();
+                    super::bindings::ExcerptsProjection::from_matches(matches)
+                },
+            )
+        };
+        let parsed = parse(&["excerpts", "1", "w_1-2", "--lines", "5"]).unwrap();
+        assert_eq!(parsed.panes.len(), 2);
+        assert_eq!(parsed.lines, 5);
+        assert_eq!(parsed.source, crate::api::schema::ReadSource::Recent);
+        let defaults = parse(&["excerpts", "p"]).unwrap();
+        assert_eq!(defaults.lines, super::bindings::EXCERPT_DEFAULT_LINES);
+        assert!(parse(&["excerpts"]).is_err());
+    }
+
     use super::*;
     use crate::api::schema::{
         OutputMatch, PaneRightClickTarget, PaneZoomMode, ReadFormat, ReadSource, SplitDirection,

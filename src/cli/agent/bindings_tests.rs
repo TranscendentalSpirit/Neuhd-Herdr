@@ -271,3 +271,150 @@ fn agent_wait_any_parses_targets_and_wait_options() {
     assert_eq!(params.timeout_ms, Some(500));
     assert!(parse(&["wait-any"]).is_err());
 }
+
+#[test]
+fn agent_prompt_many_requires_status_and_and_takes_text_after_separator() {
+    use crate::api::schema::AgentStatus;
+    let Operation::PromptMany(many) = parse(&[
+        "prompt-many",
+        "run the tests",
+        "--status",
+        "idle",
+        "--status",
+        "done",
+        "--dry-run",
+    ])
+    .unwrap() else {
+        panic!("expected prompt-many");
+    };
+    assert_eq!(many.text, "run the tests");
+    assert_eq!(many.statuses, vec![AgentStatus::Idle, AgentStatus::Done]);
+    assert!(many.dry_run);
+
+    let Operation::PromptMany(dashed) =
+        parse(&["prompt-many", "--dry-run", "--status", "idle", "--", "-x"]).unwrap()
+    else {
+        panic!("expected prompt-many");
+    };
+    assert_eq!(dashed.text, "-x");
+    assert!(dashed.dry_run);
+
+    for args in [
+        vec!["prompt-many", "hello"],
+        vec!["prompt-many", "--status", "idle"],
+        vec!["prompt-many", "hello", "--status", "sleeping"],
+    ] {
+        assert!(parse(&args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn agent_prompt_many_targets_use_public_pane_ids() {
+    let listed = serde_json::json!({"result": {"agents": [
+        {"pane_id": "p1", "name": "a", "agent": "claude", "agent_status": "idle", "terminal_id": "t1"},
+        {"name": "no-pane", "agent_status": "idle"},
+    ]}});
+    let targets = super::prompt_many_targets(&listed);
+    assert_eq!(
+        targets,
+        vec![serde_json::json!({
+            "pane_id": "p1", "name": "a", "agent": "claude", "agent_status": "idle"
+        })]
+    );
+    assert!(super::prompt_many_targets(&serde_json::json!({})).is_empty());
+}
+
+#[test]
+fn agent_view_set_builds_public_params() {
+    use crate::api::schema::{
+        AgentViewBuiltinField, AgentViewContext, AgentViewField, AgentViewFilter,
+        AgentViewSortField, AgentViewSortOrder, AgentViewValue,
+    };
+    let Operation::ViewSet(params) = parse(&[
+        "view",
+        "set",
+        "my.source",
+        "--label",
+        "attention",
+        "--status",
+        "blocked",
+        "--status",
+        "done",
+        "--current-workspace",
+        "--sort",
+        "attention:desc",
+        "--sort",
+        "token:team",
+    ])
+    .unwrap() else {
+        panic!("expected view set");
+    };
+    assert_eq!(params.source, "my.source");
+    assert_eq!(params.label.as_deref(), Some("attention"));
+    let Some(AgentViewFilter::All { filters }) = params.filter else {
+        panic!("expected combined filter");
+    };
+    assert_eq!(
+        filters,
+        vec![
+            AgentViewFilter::In {
+                field: AgentViewField::Builtin(AgentViewBuiltinField::Status),
+                values: vec![
+                    AgentViewValue::String("blocked".into()),
+                    AgentViewValue::String("done".into()),
+                ],
+            },
+            AgentViewFilter::Eq {
+                field: AgentViewField::Builtin(AgentViewBuiltinField::WorkspaceId),
+                value: AgentViewValue::Context {
+                    context: AgentViewContext::CurrentWorkspaceId,
+                },
+            },
+        ]
+    );
+    assert_eq!(params.sort.len(), 2);
+    assert_eq!(params.sort[0].order, AgentViewSortOrder::Desc);
+    assert_eq!(
+        params.sort[1].field,
+        AgentViewSortField::Token {
+            token: "team".into()
+        }
+    );
+
+    let Operation::ViewSet(raw) = parse(&[
+        "view",
+        "set",
+        "s",
+        "--filter",
+        r#"{"op":"exists","field":"seen"}"#,
+    ])
+    .unwrap() else {
+        panic!("expected view set");
+    };
+    assert!(matches!(raw.filter, Some(AgentViewFilter::Exists { .. })));
+    assert!(raw.sort.is_empty());
+
+    for args in [
+        vec!["view", "set"],
+        vec!["view", "set", "s", "--filter", "{nope"],
+        vec!["view", "set", "s", "--sort", "bogus"],
+        vec!["view", "set", "s", "--sort", "status:sideways"],
+        vec!["view", "set", "s", "--sort", "token"],
+        vec!["view"],
+    ] {
+        assert!(parse(&args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn agent_view_clear_takes_optional_source() {
+    let Operation::ViewClear(any) = parse(&["view", "clear"]).unwrap() else {
+        panic!("expected view clear");
+    };
+    assert_eq!(any.source, None);
+    let Operation::ViewClear(owned) = parse(&["view", "clear", "--source", "my.source"]).unwrap()
+    else {
+        panic!("expected view clear");
+    };
+    assert_eq!(owned.source.as_deref(), Some("my.source"));
+}

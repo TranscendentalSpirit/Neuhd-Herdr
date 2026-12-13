@@ -8,6 +8,10 @@ use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
     AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
 };
+use crate::api::schema::{
+    AgentViewBuiltinField, AgentViewClearParams, AgentViewContext, AgentViewField, AgentViewFilter,
+    AgentViewSetParams, AgentViewSort, AgentViewSortField, AgentViewSortOrder, AgentViewValue,
+};
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
     choices, cli_projection, parse_choice, Choice, Field, Input, ParseError,
@@ -254,9 +258,142 @@ cli_projection! {
     }
 }
 
+/// `agent prompt-many`: `agent.list` filtered by status, then one public `agent.prompt` each.
+pub(crate) struct PromptMany {
+    pub(crate) text: String,
+    pub(crate) statuses: Vec<AgentStatus>,
+    pub(crate) dry_run: bool,
+}
+
+cli_projection! {
+    PromptManyProjection for PromptMany {
+        text => Field::new(String::new()).input(text_position("text", "TEXT", 0)
+            .configure(|arg| arg.allow_hyphen_values(false))),
+        statuses => Field::new(Vec::new()).input(Input::<Vec<AgentStatus>>::value("status", "STATUS", |slot, value| {
+            slot.push(parse_choice(STATUSES, "agent status", value)?); Ok(())
+        }).required().configure(|arg| choices(arg, STATUSES)).help("Prompt agents in this state; required, repeat for more than one")),
+        dry_run => Field::new(false).input(Input::flag("dry-run", |slot, _| { *slot = true; Ok(()) })
+            .help("Print the target agents as JSON and send nothing")),
+    }
+}
+
+/// Raw `agent view set` flags; `into_params` builds the public `agent.view.set` params.
+pub(crate) struct ViewSetArgs {
+    source: String,
+    label: Option<String>,
+    filter: Option<String>,
+    statuses: Vec<AgentStatus>,
+    current_workspace: bool,
+    sort: Vec<String>,
+}
+
+cli_projection! {
+    ViewSetProjection for ViewSetArgs {
+        source => Field::new(String::new()).input(Input::positional("source", 0, |slot, value| {
+            *slot = value.to_owned(); Ok(())
+        }).value_name("SOURCE").configure(|arg| arg.allow_hyphen_values(false))
+            .help("Owner id of the view; `agent view clear --source` must match it")),
+        label => Field::new(None).input(optional_text("label", "TEXT").help("Label shown for the active view")),
+        filter => Field::new(None).input(optional_text("filter", "JSON")
+            .help("Filter as agent.view.set filter JSON, e.g. {\"op\":\"exists\",\"field\":\"seen\"}")),
+        statuses => Field::new(Vec::new()).input(Input::<Vec<AgentStatus>>::value("status", "STATUS", |slot, value| {
+            slot.push(parse_choice(STATUSES, "agent status", value)?); Ok(())
+        }).configure(|arg| choices(arg, STATUSES)).help("Keep agents in this state; repeat for more than one")),
+        current_workspace => Field::new(false).input(Input::flag("current-workspace", |slot, _| { *slot = true; Ok(()) })
+            .help("Keep only agents in the attached client's current workspace")),
+        sort => Field::new(Vec::new()).input(Input::<Vec<String>>::value("sort", "FIELD[:asc|desc]", |slot, value| {
+            slot.push(value.to_owned()); Ok(())
+        }).help("Sort key, repeatable: a built-in field (attention, status, agent, seen, state_change_seq, workspace_order, tab_order, pane_order) or token:NAME")),
+    }
+}
+
+impl ViewSetArgs {
+    pub(crate) fn into_params(self) -> Result<AgentViewSetParams, ParseError> {
+        let mut filters = Vec::new();
+        if let Some(raw) = self.filter {
+            let filter = serde_json::from_str::<AgentViewFilter>(&raw)
+                .map_err(|error| ParseError::Usage(format!("invalid --filter JSON: {error}")))?;
+            filters.push(filter);
+        }
+        if !self.statuses.is_empty() {
+            filters.push(AgentViewFilter::In {
+                field: AgentViewField::Builtin(AgentViewBuiltinField::Status),
+                values: self
+                    .statuses
+                    .iter()
+                    .filter_map(|status| serde_json::to_value(status).ok())
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .map(AgentViewValue::String)
+                    .collect(),
+            });
+        }
+        if self.current_workspace {
+            filters.push(AgentViewFilter::Eq {
+                field: AgentViewField::Builtin(AgentViewBuiltinField::WorkspaceId),
+                value: AgentViewValue::Context {
+                    context: AgentViewContext::CurrentWorkspaceId,
+                },
+            });
+        }
+        let filter = match filters.len() {
+            0 => None,
+            1 => filters.pop(),
+            _ => Some(AgentViewFilter::All { filters }),
+        };
+        let sort = self
+            .sort
+            .iter()
+            .map(|raw| parse_view_sort(raw))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(AgentViewSetParams {
+            source: self.source,
+            label: self.label,
+            filter,
+            sort,
+        })
+    }
+}
+
+fn parse_view_sort(raw: &str) -> Result<AgentViewSort, ParseError> {
+    let usage = |detail: &str| ParseError::Usage(format!("invalid --sort {raw:?}: {detail}"));
+    let mut parts = raw.split(':');
+    let head = parts.next().unwrap_or_default();
+    let field = if head == "token" {
+        let name = parts.next().filter(|name| !name.is_empty());
+        AgentViewSortField::Token {
+            token: name
+                .ok_or_else(|| usage("token needs a name, token:NAME"))?
+                .to_owned(),
+        }
+    } else {
+        serde_json::from_value(serde_json::Value::String(head.to_owned()))
+            .map(AgentViewSortField::Builtin)
+            .map_err(|_| usage("unknown sort field"))?
+    };
+    let order = match parts.next() {
+        None | Some("asc") => AgentViewSortOrder::Asc,
+        Some("desc") => AgentViewSortOrder::Desc,
+        Some(_) => return Err(usage("order must be asc or desc")),
+    };
+    if parts.next().is_some() {
+        return Err(usage("too many `:` parts"));
+    }
+    Ok(AgentViewSort { field, order })
+}
+
+cli_projection! {
+    ViewClearProjection for AgentViewClearParams {
+        source => Field::new(None).input(optional_text("source", "SOURCE")
+            .help("Clear only if this source owns the active view; omit to clear any view")),
+    }
+}
+
 pub(crate) enum Operation {
     List(ListFilter),
     WaitAny(WaitAny),
+    PromptMany(PromptMany),
+    ViewSet(AgentViewSetParams),
+    ViewClear(AgentViewClearParams),
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -297,6 +434,18 @@ pub(crate) fn command() -> Command {
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
             .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")
             .after_help("If the agent is already blocked, submission is rejected with agent_blocked before any input is sent. When an accepted submission starts from another non-working state, --wait requires an observed working or blocked state within 5000ms; otherwise it returns agent_prompt_stalled. A caller timeout that expires first returns timeout. It then matches idle, done, or blocked by default, or any exact --until state. It does not track turns: if the agent is already working, that active turn's completion may match."))
+        .subcommand(leaf("prompt-many", PromptManyProjection::arguments(), "Submit one prompt to every agent in the given states")
+            .override_usage("herdr agent prompt-many <TEXT> --status <STATUS>... [--dry-run]")
+            .after_help("Lists agents with agent.list, keeps those whose status matches, and sends agent.prompt to each by pane id. At least one --status is required. Use --dry-run first to see the targets. Prints per-target results as JSON and exits 1 if any prompt failed; blocked agents reject prompts with agent_blocked."))
+        .subcommand(Command::new("view")
+            .about("Override the Agents view")
+            .subcommand_required(true)
+            .after_help("The view override is server-wide: it changes the Agents view for every attached client, not only this terminal, until cleared.")
+            .subcommand(leaf("set", ViewSetProjection::arguments(), "Set the server-wide Agents view override")
+                .override_usage("herdr agent view set <SOURCE> [OPTIONS]")
+                .after_help("Affects every attached client, and replaces any view set by another source. Filters given together (--filter, --status, --current-workspace) must all match."))
+            .subcommand(leaf("clear", ViewClearProjection::arguments(), "Clear the server-wide Agents view override")
+                .after_help("Affects every attached client. With --source, only clears the view if that source owns it.")))
         .subcommand(leaf("start", AgentStartProjection::arguments(), "Start a supported interactive agent in an existing pane")
             .override_usage("herdr agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
             .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
@@ -313,6 +462,23 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
     Ok(match name {
         "list" => Operation::List(ListProjection::from_matches(matches)?),
         "wait-any" => Operation::WaitAny(WaitAnyProjection::from_matches(matches)?),
+        "prompt-many" => Operation::PromptMany(PromptManyProjection::from_matches(matches)?),
+        "view" => {
+            let Some((leaf, matches)) = matches.subcommand() else {
+                return Err(ParseError::Usage("missing agent view command".into()));
+            };
+            match leaf {
+                "set" => {
+                    Operation::ViewSet(ViewSetProjection::from_matches(matches)?.into_params()?)
+                }
+                "clear" => Operation::ViewClear(ViewClearProjection::from_matches(matches)?),
+                _ => {
+                    return Err(ParseError::Usage(format!(
+                        "unknown agent view command: {leaf}"
+                    )))
+                }
+            }
+        }
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {

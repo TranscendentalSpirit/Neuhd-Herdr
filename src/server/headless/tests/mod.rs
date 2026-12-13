@@ -4759,6 +4759,54 @@ fn terminal_observe_resolves_public_pane_id() {
     });
 }
 
+/// Disconnect must drop every per-client record: attach owners (by key and by
+/// value), tab geometry control, foreground, native graphics, and the
+/// connection itself.
+#[test]
+fn remove_client_drops_all_per_client_records() {
+    with_terminal_session_test_server(|server, terminal_id, terminal_id_string, public_pane_id| {
+        connect_pending_terminal_client(server, 7);
+        assert!(
+            server.handle_server_event(ServerEvent::ClientControlTerminal {
+                client_id: 7,
+                target: public_pane_id,
+                takeover: false,
+            })
+        );
+        assert_eq!(
+            server.terminal_attach_owners.get(&terminal_id_string),
+            Some(&7)
+        );
+        // Value-side ownership under an unrelated key must not survive either.
+        server.terminal_attach_owners.insert("stale".into(), 7);
+        server.tab_geometry_controllers.insert("tab-a".into(), 7);
+        server.foreground_client_id = Some(7);
+        server.native_graphics.seed_client_for_test(7);
+        if let Some(client) = server.clients.get_mut(&7) {
+            client.outer_terminal_focus = Some(true);
+        }
+
+        server.remove_client(7);
+
+        assert!(!server.clients.contains_key(&7));
+        assert!(!server
+            .terminal_attach_owners
+            .values()
+            .any(|owner| *owner == 7));
+        assert!(!server
+            .tab_geometry_controllers
+            .values()
+            .any(|controller| *controller == 7));
+        assert_ne!(server.foreground_client_id, Some(7));
+        assert!(!server.native_graphics.mentions_client(7));
+        assert!(!server
+            .app
+            .state
+            .direct_attach_resize_locks
+            .contains(&terminal_id));
+    });
+}
+
 #[test]
 fn terminal_control_resolves_public_pane_id_and_takes_ownership() {
     with_terminal_session_test_server(|server, terminal_id, terminal_id_string, public_pane_id| {

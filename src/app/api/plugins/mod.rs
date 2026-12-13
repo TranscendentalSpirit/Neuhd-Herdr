@@ -4220,4 +4220,41 @@ command = ["act.exe"]
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(registry_dir);
     }
+
+    /// Manual profile: `cargo test --release profile_refresh_installed_plugins -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual profile"]
+    fn profile_refresh_installed_plugins() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
+        let base = unique_temp_path("plugin-refresh-profile");
+        std::env::set_var("XDG_CONFIG_HOME", &base);
+        for count in [0usize, 3, 10] {
+            let mut entries = Vec::new();
+            for n in 0..count {
+                let root = base.join(format!("plugin-{count}-{n}"));
+                let content = format!(
+                    "id = \"example.p{count}-{n}\"\nname = \"P\"\nversion = \"0.1.0\"\nmin_herdr_version = \"0.6.10\"\n\n[[actions]]\nid = \"a\"\ntitle = \"A\"\ncontexts = [\"workspace\"]\ncommand = [\"true\"]\n\n[[events]]\non = \"tab.focused\"\ncommand = [\"true\"]\n"
+                );
+                write_manifest_content(&root, &content);
+                entries.push(load_plugin_manifest(&root.display().to_string(), true).unwrap());
+            }
+            crate::persist::plugin_registry::update(|plugins| *plugins = entries).unwrap();
+            let mut app = test_app();
+            app.policy.persist_plugin_registry = true;
+            app.refresh_installed_plugins().unwrap();
+            let iterations = 2000u32;
+            let start = std::time::Instant::now();
+            for _ in 0..iterations {
+                app.refresh_installed_plugins().unwrap();
+            }
+            let per_call = start.elapsed() / iterations;
+            println!("plugins={count} refresh_installed_plugins = {per_call:?}/call");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        match previous_config_home {
+            Some(previous) => std::env::set_var("XDG_CONFIG_HOME", previous),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+    }
 }
