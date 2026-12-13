@@ -35,6 +35,7 @@ mod render;
 mod scroll;
 mod settings;
 mod sidebar_resize;
+mod sidebar_sections;
 mod space_groups;
 mod state;
 mod surface_patch;
@@ -47,6 +48,7 @@ use pane_menu::{PaneMenuGroup, PaneMenuVisibility};
 use sidebar_resize::{
     SidebarBound, SidebarGripPresentation, SidebarSectionDrag, SidebarSizing, SidebarWidthDrag,
 };
+use sidebar_sections::SidebarSections;
 use space_groups::SpaceGroupsState;
 use terminal_overview::{
     OverviewCardHit, OverviewDensity, OverviewMode, OverviewScope, OverviewToolbarAction,

@@ -6,6 +6,8 @@ pub(super) enum ClientGlobalMenuAction {
     WhatsNew,
     /// Switch between the full layout and the Compact terminal overview.
     ToggleOverview,
+    /// Show or hide the agents section of the sidebar.
+    ToggleAgents,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -53,6 +55,7 @@ pub(super) fn global_menu_items(
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
     ));
     items.push(("full ⇄ compact", ClientGlobalMenuAction::ToggleOverview));
+    items.push(("agents on/off", ClientGlobalMenuAction::ToggleAgents));
     items
 }
 
@@ -108,6 +111,7 @@ impl ClientShellState {
             }
             ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
             ClientGlobalMenuAction::ToggleOverview => self.toggle_overview_mode(outcome),
+            ClientGlobalMenuAction::ToggleAgents => self.toggle_agents_hidden(outcome),
         }
         outcome.repaint = true;
     }

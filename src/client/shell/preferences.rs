@@ -171,6 +171,13 @@ pub(super) struct ClientChromePreferences {
         deserialize_with = "lenient"
     )]
     pub(super) pane_menu: Option<ClientPaneMenuPreferences>,
+    /// Agents section hidden/folded and sidebar spacing. Absent in older files.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub(super) sidebar_sections: Option<super::sidebar_sections::SidebarSectionPreferences>,
 }
 
 pub(super) fn path_for_local_endpoint(socket_path: &Path) -> PathBuf {

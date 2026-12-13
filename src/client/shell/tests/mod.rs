@@ -264,6 +264,7 @@ mod mouse_selection;
 mod pane_menu;
 mod popup_focus_projection;
 mod sidebar_resize;
+mod sidebar_sections;
 mod space_groups;
 mod startup_overlays;
 mod terminal_overview;

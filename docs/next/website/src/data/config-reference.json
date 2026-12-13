@@ -842,6 +842,12 @@
           "description": "Toggle sidebar collapse."
         },
         {
+          "key": "keys.toggle_agents",
+          "type": "keybinding",
+          "default": "\"prefix+a\"",
+          "description": "Show or hide the agents section of the sidebar."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",

@@ -68,6 +68,7 @@ impl ClientShellState {
             space_groups: self.space_groups_for(&ClientEndpointId::Local).to_vec(),
             remote_space_groups: self.space_groups.remote_preferences(),
             pane_menu: (!self.pane_menu.is_empty()).then(|| self.pane_menu.clone()),
+            sidebar_sections: self.sidebar_sections.to_preferences(),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);

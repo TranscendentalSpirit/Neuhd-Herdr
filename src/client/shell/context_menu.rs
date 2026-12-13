@@ -93,6 +93,8 @@ impl ClientContextMenuOverlay {
                 item("More room for spaces", Action::SidebarMoreSpaces),
                 item("More room for agents", Action::SidebarMoreAgents),
                 item("Reset spaces/agents split", Action::SidebarResetSplit),
+                item("Show / hide agents", Action::SidebarToggleAgents),
+                item("Fold / unfold agents", Action::SidebarFoldAgents),
                 item("Collapse sidebar", Action::SidebarCollapse),
                 item("Sidebar settings…", Action::SidebarSettings),
             ],
@@ -452,6 +454,8 @@ impl ClientShellState {
                 self.step_sidebar_section_toward_agents(outcome)
             }
             ClientContextMenuAction::SidebarResetSplit => self.reset_sidebar_section(outcome),
+            ClientContextMenuAction::SidebarToggleAgents => self.toggle_agents_hidden(outcome),
+            ClientContextMenuAction::SidebarFoldAgents => self.toggle_agents_collapsed(outcome),
             ClientContextMenuAction::SidebarCollapse => {
                 self.sidebar_collapsed = true;
                 self.sidebar_collapsed_manual = true;

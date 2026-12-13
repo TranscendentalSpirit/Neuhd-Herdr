@@ -243,6 +243,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_focused_tab: &'a mut bool,
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_section_split: f32,
+    pub(super) sidebar_sections: SidebarSections,
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
@@ -329,6 +330,8 @@ pub(super) fn render_shell(
         hits.sidebar_divider = Rect::default();
         hits.sidebar_resize_gutter = Rect::default();
         hits.sidebar_section_divider = Rect::default();
+        hits.agents_section_toggle = Rect::default();
+        hits.agents_hidden_hint = Rect::default();
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
         hits.agent_sort_toggle = Rect::default();

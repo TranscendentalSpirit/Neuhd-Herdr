@@ -287,7 +287,8 @@ fn client_owned_sidebar_dividers_resize_live() {
     let section_divider = state.hits.sidebar_section_divider;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: section_divider.x + 2,
+        // The first three cells are the fold arrow; the rest of the row drags.
+        column: section_divider.x + 6,
         row: section_divider.y,
         modifiers: KeyModifiers::empty(),
     })]);

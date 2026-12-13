@@ -216,10 +216,12 @@ pub(crate) fn render_sidebar(
     let (content_area, gutter) =
         super::super::sidebar_resize::expanded_sidebar_content(area, state.sidebar_grips.enabled);
     hits.sidebar_resize_gutter = gutter;
+    let sections = state.sidebar_sections;
+    let mode = sections.mode().for_height(content_area.height);
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split, mode);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split, mode);
     put_text(
         buffer,
         workspace_area.x,
@@ -270,7 +272,8 @@ pub(crate) fn render_sidebar(
                 .unwrap_or(1),
         })
         .collect::<Vec<_>>();
-    let gaps = super::super::space_groups::row_gaps(&rows, config.spaces.row_gap);
+    let mut gaps = super::super::space_groups::row_gaps(&rows, config.spaces.row_gap);
+    super::super::sidebar_sections::apply_spacing(&mut gaps, &rows, sections.spacing, area.height);
     let mut metrics = super::scroll::list_scroll_metrics(
         &row_heights,
         &gaps,
@@ -425,68 +428,75 @@ pub(crate) fn render_sidebar(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
+    let hidden = mode == crate::ui::AgentsSectionMode::Hidden;
+    let menu_attention = super::super::global_menu::global_menu_attention(snapshot);
+    let bottom = super::super::sidebar_sections::layout_bottom_row(
+        &super::super::sidebar_sections::BottomRowInput {
+            left: workspace_area.x,
+            y: area.bottom().saturating_sub(1),
+            toggle_x: content_area.right().saturating_sub(2),
+            menu_attention,
+            agents_hint: hidden
+                && snapshot.agents.iter().any(|agent| {
+                    super::super::sidebar_sections::needs_attention(agent.agent_status)
+                }),
+            // A hidden agents section leaves "new" on the bottom row with the controls.
+            new_label_width: hidden.then_some(5),
+        },
+    );
     if config.mouse_capture {
+        let new_width = if hidden {
+            bottom.new_width.min(workspace_area.width)
+        } else {
+            workspace_area.width
+        };
         hits.new_workspace = Rect::new(
             workspace_area.x,
             footer_y,
-            5.min(workspace_area.width),
+            5.min(new_width),
             u16::from(workspace_area.height > 0),
         );
         put_text(
             buffer,
             workspace_area.x,
             footer_y,
-            workspace_area.width,
+            new_width,
             " new",
             Style::default().fg(palette.overlay0),
         );
-        let attention = super::super::global_menu::global_menu_attention(snapshot);
-        let launcher_width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(launcher_width),
-            footer_y,
-            launcher_width,
-            1,
-        );
-        if attention {
-            let start_x = workspace_area.right().saturating_sub(6);
-            put_text(
-                buffer,
-                start_x,
-                footer_y,
-                2,
-                "● ",
-                Style::default()
-                    .fg(palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            );
-            put_text(
-                buffer,
-                start_x.saturating_add(2),
-                footer_y,
-                4,
-                "menu",
-                Style::default().fg(palette.overlay0),
-            );
-        } else {
-            put_right_text(
-                buffer,
-                workspace_area,
-                footer_y,
-                "menu",
-                Style::default().fg(palette.overlay0),
-            );
-        }
+        hits.global_launcher = bottom.launcher;
+        hits.agents_hidden_hint = bottom.hint;
+        super::super::sidebar_sections::render_bottom_row(buffer, &bottom, menu_attention, palette);
     }
 
-    super::render_agent_panel(
-        buffer,
-        detail_area,
-        snapshot,
-        config,
-        state.agent_scroll,
-        hits,
-    );
+    match mode {
+        crate::ui::AgentsSectionMode::Hidden => {}
+        crate::ui::AgentsSectionMode::Collapsed => {
+            hits.agents_section_toggle = super::super::sidebar_sections::render_collapsed_header(
+                buffer,
+                detail_area,
+                super::super::sidebar_sections::agents_summary(
+                    snapshot.agents.iter().map(|agent| agent.agent_status),
+                ),
+                config.status_indicators,
+                palette,
+            );
+        }
+        crate::ui::AgentsSectionMode::Open => super::render_agent_panel(
+            buffer,
+            // The bottom row belongs to the sidebar controls.
+            Rect::new(
+                detail_area.x,
+                detail_area.y,
+                detail_area.width,
+                detail_area.height.saturating_sub(1),
+            ),
+            snapshot,
+            config,
+            state.agent_scroll,
+            hits,
+        ),
+    }
     super::super::sidebar_resize::render_sidebar_grips(
         buffer,
         area,
@@ -495,6 +505,14 @@ pub(crate) fn render_sidebar(
         state.sidebar_grips,
         palette,
     );
+    if mode == crate::ui::AgentsSectionMode::Open {
+        // Drawn after the grips so hover feedback never hides the fold arrow.
+        hits.agents_section_toggle = super::super::sidebar_sections::render_divider_arrow(
+            buffer,
+            hits.sidebar_section_divider,
+            palette,
+        );
+    }
 
     hits.sidebar_toggle = Rect::new(
         content_area.right().saturating_sub(2),

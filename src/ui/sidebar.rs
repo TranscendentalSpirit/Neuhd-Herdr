@@ -27,9 +27,61 @@ pub(crate) struct AgentPanelEntry {
     pub tokens: std::collections::HashMap<String, String>,
 }
 
-fn sidebar_section_heights(total_height: u16, split_ratio: f32) -> (u16, u16) {
+/// How the lower (agents) section of the expanded sidebar is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AgentsSectionMode {
+    /// Divider, header and list.
+    #[default]
+    Open,
+    /// One header row, plus the shared bottom chrome row.
+    Collapsed,
+    /// No rows: the spaces section takes the full height.
+    Hidden,
+}
+
+impl AgentsSectionMode {
+    /// Hidden wins over collapsed: a hidden section has no rows left to fold.
+    pub(crate) fn from_flags(hidden: bool, collapsed: bool) -> Self {
+        if hidden {
+            Self::Hidden
+        } else if collapsed {
+            Self::Collapsed
+        } else {
+            Self::Open
+        }
+    }
+}
+
+impl AgentsSectionMode {
+    /// A sidebar too short to fold keeps its section open.
+    pub(crate) fn for_height(self, content_height: u16) -> Self {
+        if self == Self::Collapsed && content_height < 6 {
+            Self::Open
+        } else {
+            self
+        }
+    }
+}
+
+/// Rows a collapsed lower section takes: its header and the shared bottom chrome row.
+const COLLAPSED_SECTION_ROWS: u16 = 2;
+
+fn sidebar_section_heights(
+    total_height: u16,
+    split_ratio: f32,
+    mode: AgentsSectionMode,
+) -> (u16, u16) {
     if total_height == 0 {
         return (0, 0);
+    }
+    if mode == AgentsSectionMode::Hidden {
+        return (total_height, 0);
+    }
+    if mode == AgentsSectionMode::Collapsed && total_height >= 6 {
+        return (
+            total_height - COLLAPSED_SECTION_ROWS,
+            COLLAPSED_SECTION_ROWS,
+        );
     }
     if total_height < 6 {
         let workspace_height = total_height.div_ceil(2);
@@ -47,13 +99,18 @@ fn sidebar_section_heights(total_height: u16, split_ratio: f32) -> (u16, u16) {
     )
 }
 
-pub(crate) fn expanded_sidebar_sections(area: Rect, split_ratio: f32) -> (Rect, Rect) {
+pub(crate) fn expanded_sidebar_sections(
+    area: Rect,
+    split_ratio: f32,
+    mode: AgentsSectionMode,
+) -> (Rect, Rect) {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), Rect::default());
     }
 
-    let (workspace_height, detail_height) = sidebar_section_heights(content.height, split_ratio);
+    let (workspace_height, detail_height) =
+        sidebar_section_heights(content.height, split_ratio, mode);
     (
         Rect::new(content.x, content.y, content.width, workspace_height),
         Rect::new(
@@ -65,13 +122,18 @@ pub(crate) fn expanded_sidebar_sections(area: Rect, split_ratio: f32) -> (Rect, 
     )
 }
 
-pub(crate) fn sidebar_section_divider_rect(area: Rect, split_ratio: f32) -> Rect {
+/// The draggable divider row; only an open lower section has one.
+pub(crate) fn sidebar_section_divider_rect(
+    area: Rect,
+    split_ratio: f32,
+    mode: AgentsSectionMode,
+) -> Rect {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
-    if content.width == 0 || content.height < 6 {
+    if mode != AgentsSectionMode::Open || content.width == 0 || content.height < 6 {
         return Rect::default();
     }
 
-    let (workspace_height, _) = sidebar_section_heights(content.height, split_ratio);
+    let (workspace_height, _) = sidebar_section_heights(content.height, split_ratio, mode);
     Rect::new(content.x, content.y + workspace_height, content.width, 1)
 }
 
@@ -293,4 +355,82 @@ fn apply_token_style(mut style: Style, patch: crate::config::SidebarTokenStyle) 
         };
     }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPLIT: f32 = 0.5;
+
+    fn area(height: u16) -> Rect {
+        Rect::new(0, 0, 26, height)
+    }
+
+    #[test]
+    fn open_sections_keep_the_split() {
+        let (spaces, agents) = expanded_sidebar_sections(area(30), SPLIT, AgentsSectionMode::Open);
+        assert_eq!(spaces.height, 15);
+        assert_eq!(agents.height, 15);
+        assert_eq!(
+            sidebar_section_divider_rect(area(30), SPLIT, AgentsSectionMode::Open),
+            Rect::new(0, 15, 25, 1)
+        );
+    }
+
+    #[test]
+    fn hidden_section_gives_spaces_the_full_height() {
+        let (spaces, agents) =
+            expanded_sidebar_sections(area(30), SPLIT, AgentsSectionMode::Hidden);
+        assert_eq!(spaces, Rect::new(0, 0, 25, 30));
+        assert_eq!(agents.height, 0);
+        assert_eq!(
+            sidebar_section_divider_rect(area(30), SPLIT, AgentsSectionMode::Hidden),
+            Rect::default()
+        );
+    }
+
+    #[test]
+    fn collapsed_section_is_one_header_row_plus_the_bottom_row() {
+        let (spaces, agents) =
+            expanded_sidebar_sections(area(30), SPLIT, AgentsSectionMode::Collapsed);
+        assert_eq!(agents.height, COLLAPSED_SECTION_ROWS);
+        assert_eq!(spaces.height, 30 - COLLAPSED_SECTION_ROWS);
+        assert_eq!(spaces.bottom(), agents.y);
+        assert_eq!(agents.bottom(), 30);
+        // The header is a toggle, not a drag handle.
+        assert_eq!(
+            sidebar_section_divider_rect(area(30), SPLIT, AgentsSectionMode::Collapsed),
+            Rect::default()
+        );
+    }
+
+    #[test]
+    fn tiny_heights_ignore_collapsing() {
+        let open = expanded_sidebar_sections(area(5), SPLIT, AgentsSectionMode::Open);
+        let collapsed = expanded_sidebar_sections(area(5), SPLIT, AgentsSectionMode::Collapsed);
+        assert_eq!(open, collapsed);
+    }
+
+    #[test]
+    fn hidden_wins_over_collapsed_in_all_four_combinations() {
+        for (hidden, collapsed, expected) in [
+            (false, false, AgentsSectionMode::Open),
+            (false, true, AgentsSectionMode::Collapsed),
+            (true, false, AgentsSectionMode::Hidden),
+            (true, true, AgentsSectionMode::Hidden),
+        ] {
+            let mode = AgentsSectionMode::from_flags(hidden, collapsed);
+            assert_eq!(mode, expected);
+            let (spaces, agents) = expanded_sidebar_sections(area(24), SPLIT, mode);
+            assert_eq!(spaces.height + agents.height, 24);
+            match mode {
+                AgentsSectionMode::Hidden => assert_eq!(agents.height, 0),
+                AgentsSectionMode::Collapsed => {
+                    assert_eq!(agents.height, COLLAPSED_SECTION_ROWS)
+                }
+                AgentsSectionMode::Open => assert!(agents.height > COLLAPSED_SECTION_ROWS),
+            }
+        }
+    }
 }

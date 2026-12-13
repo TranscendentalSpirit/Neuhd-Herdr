@@ -253,10 +253,12 @@ pub(super) fn render_expanded(
     let (content_area, gutter) =
         super::sidebar_resize::expanded_sidebar_content(area, state.sidebar_grips.enabled);
     hits.sidebar_resize_gutter = gutter;
+    let sections = state.sidebar_sections;
+    let mode = sections.mode().for_height(content_area.height);
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split);
+        crate::ui::expanded_sidebar_sections(content_area, state.sidebar_section_split, mode);
     hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split);
+        crate::ui::sidebar_section_divider_rect(content_area, state.sidebar_section_split, mode);
     put_text(
         buffer,
         workspace_area.x,
@@ -364,6 +366,10 @@ pub(super) fn render_expanded(
             }
         })
         .collect::<Vec<_>>();
+    // Comfy spacing sets every group apart by at least one blank row.
+    let group_gap = config.spaces.row_gap.max(u16::from(
+        sections.spacing.effective(area.height) == super::sidebar_sections::SidebarSpacing::Comfy,
+    ));
     let gaps = rows
         .iter()
         .enumerate()
@@ -381,7 +387,7 @@ pub(super) fn render_expanded(
                     endpoint: next_endpoint,
                     ..
                 }),
-            ) if endpoint == next_endpoint => config.spaces.row_gap,
+            ) if endpoint == next_endpoint => group_gap,
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -628,52 +634,80 @@ pub(super) fn render_expanded(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
+    let hidden = mode == crate::ui::AgentsSectionMode::Hidden;
+    let menu_attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
+    let agent_statuses = state
+        .endpoints
+        .iter()
+        .filter_map(|endpoint| endpoint.snapshot.as_deref())
+        .flat_map(|snapshot| snapshot.agents.iter().map(|agent| agent.agent_status))
+        .collect::<Vec<_>>();
+    let label = format!(" new · {}", active_endpoint_label(state));
+    let bottom =
+        super::sidebar_sections::layout_bottom_row(&super::sidebar_sections::BottomRowInput {
+            left: workspace_area.x,
+            y: area.bottom().saturating_sub(1),
+            toggle_x: content_area.right().saturating_sub(2),
+            menu_attention,
+            agents_hint: hidden
+                && agent_statuses
+                    .iter()
+                    .any(|status| super::sidebar_sections::needs_attention(*status)),
+            // A hidden agents section leaves "new" on the bottom row with the controls.
+            new_label_width: hidden.then(|| display_width(&label)),
+        });
     if config.mouse_capture {
-        let label = format!(" new · {}", active_endpoint_label(state));
+        let new_width = if hidden {
+            bottom.new_width.min(workspace_area.width)
+        } else {
+            workspace_area.width
+        };
         hits.new_workspace = Rect::new(
             workspace_area.x,
             footer_y,
-            display_width(&label).min(workspace_area.width),
+            display_width(&label).min(new_width),
             u16::from(workspace_area.height > 0),
         );
         put_text(
             buffer,
             workspace_area.x,
             footer_y,
-            workspace_area.width,
+            new_width,
             &label,
             Style::default().fg(palette.overlay0),
         );
-        let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
-        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(width),
-            footer_y,
-            width,
-            1,
-        );
-        put_right_text(
-            buffer,
-            workspace_area,
-            footer_y,
-            if attention { "● menu" } else { "menu" },
-            Style::default().fg(if attention {
-                palette.accent
-            } else {
-                palette.overlay0
-            }),
-        );
+        hits.global_launcher = bottom.launcher;
+        hits.agents_hidden_hint = bottom.hint;
+        super::sidebar_sections::render_bottom_row(buffer, &bottom, menu_attention, palette);
     }
-    super::endpoint_agents::render_expanded(
-        buffer,
-        detail_area,
-        active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-        state.endpoints,
-        state.active_endpoint_id,
-        config,
-        state.agent_scroll,
-        hits,
-    );
+    match mode {
+        crate::ui::AgentsSectionMode::Hidden => {}
+        crate::ui::AgentsSectionMode::Collapsed => {
+            hits.agents_section_toggle = super::sidebar_sections::render_collapsed_header(
+                buffer,
+                detail_area,
+                super::sidebar_sections::agents_summary(agent_statuses.iter().copied()),
+                config.status_indicators,
+                palette,
+            );
+        }
+        crate::ui::AgentsSectionMode::Open => super::endpoint_agents::render_expanded(
+            buffer,
+            // The bottom row belongs to the sidebar controls.
+            Rect::new(
+                detail_area.x,
+                detail_area.y,
+                detail_area.width,
+                detail_area.height.saturating_sub(1),
+            ),
+            active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            state.agent_scroll,
+            hits,
+        ),
+    }
     super::sidebar_resize::render_sidebar_grips(
         buffer,
         area,
@@ -682,6 +716,13 @@ pub(super) fn render_expanded(
         state.sidebar_grips,
         palette,
     );
+    if mode == crate::ui::AgentsSectionMode::Open {
+        hits.agents_section_toggle = super::sidebar_sections::render_divider_arrow(
+            buffer,
+            hits.sidebar_section_divider,
+            palette,
+        );
+    }
     hits.sidebar_toggle = Rect::new(
         content_area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

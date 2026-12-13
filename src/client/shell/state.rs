@@ -105,6 +105,10 @@ pub(super) struct ShellHitMap {
     /// The two-column width-grip gutter inside the sidebar at the separator.
     pub(super) sidebar_resize_gutter: Rect,
     pub(super) sidebar_section_divider: Rect,
+    /// Fold arrow on the divider, or the whole folded header row.
+    pub(super) agents_section_toggle: Rect,
+    /// `● agents` hint on the bottom row while the agents section is hidden.
+    pub(super) agents_hidden_hint: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
@@ -631,6 +635,8 @@ pub(super) enum ClientContextMenuAction {
     SidebarMoreSpaces,
     SidebarMoreAgents,
     SidebarResetSplit,
+    SidebarToggleAgents,
+    SidebarFoldAgents,
     SidebarCollapse,
     SidebarSettings,
     OverviewExpand,
@@ -1081,6 +1087,8 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_width_manual: bool,
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
+    /// Agents section hidden/folded and spacing; client presentation only.
+    pub(super) sidebar_sections: SidebarSections,
     pub(super) agent_panel_sort_manual: bool,
     pub(super) sidebar_sizing: SidebarSizing,
     pub(super) terminal_overview: TerminalOverview,
@@ -1268,6 +1276,9 @@ impl ClientShellState {
             sidebar_width_manual: preferences.sidebar_width.is_some(),
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
+            sidebar_sections: SidebarSections::from_preferences(
+                preferences.sidebar_sections.as_ref(),
+            ),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             sidebar_sizing: SidebarSizing::default(),
             terminal_overview,

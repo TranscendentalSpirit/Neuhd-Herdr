@@ -1836,6 +1836,7 @@ impl ClientShellState {
                 if super::contains(self.hits.sidebar_resize_gutter, point)
                     || super::contains(self.hits.sidebar_divider, point)
                     || super::contains(self.hits.sidebar_section_divider, point)
+                    || super::contains(self.hits.agents_section_toggle, point)
                 {
                     self.open_sidebar_context_menu(mouse.column, mouse.row);
                     outcome.repaint = true;
@@ -2034,6 +2035,14 @@ impl ClientShellState {
                     outcome.repaint = true;
                     outcome.resize = true;
                     self.persist_chrome_preferences(outcome);
+                    return;
+                }
+                if super::contains(self.hits.agents_section_toggle, point) {
+                    self.toggle_agents_collapsed(outcome);
+                    return;
+                }
+                if super::contains(self.hits.agents_hidden_hint, point) {
+                    self.set_agents_hidden(false, outcome);
                     return;
                 }
                 if super::contains(self.hits.sidebar_resize_gutter, point)

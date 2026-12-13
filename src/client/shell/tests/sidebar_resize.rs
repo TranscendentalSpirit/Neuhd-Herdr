@@ -455,10 +455,11 @@ fn section_drag_escape_restores_the_split() {
     state.handle_raw_events(vec![
         mouse(
             MouseEventKind::Down(MouseButton::Left),
-            divider.x + 2,
+            // Past the three-cell fold arrow.
+            divider.x + 6,
             divider.y,
         ),
-        mouse(MouseEventKind::Drag(MouseButton::Left), divider.x + 2, 22),
+        mouse(MouseEventKind::Drag(MouseButton::Left), divider.x + 6, 22),
     ]);
     assert!(state.sidebar_section_split > original);
     state.handle_input_bytes(b"\x1b");

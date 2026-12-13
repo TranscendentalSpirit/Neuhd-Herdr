@@ -1,3 +1,4 @@
+use super::sidebar_sections::SidebarSpacing;
 use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -24,6 +25,10 @@ pub(super) const SIDEBAR_SETTINGS_CHOICES: &[&str] = &[
     "reset spaces/agents split",
     "minimum width…",
     "maximum width…",
+    "show / hide agents",
+    "fold / unfold agents section",
+    "spacing: comfy",
+    "spacing: compact",
 ];
 
 /// Actions in the view settings section (Compact terminal overview).
@@ -77,7 +82,16 @@ impl ClientShellState {
     /// Status line shown above an action section's choices.
     pub(super) fn settings_section_status(&self, section: ClientSettingsSection) -> String {
         match section {
-            ClientSettingsSection::Sidebar => self.sidebar_settings_status(),
+            ClientSettingsSection::Sidebar => format!(
+                "{} · spacing {}{}",
+                self.sidebar_settings_status(),
+                self.sidebar_sections.spacing.label(),
+                if self.sidebar_sections.agents_hidden {
+                    " · agents hidden"
+                } else {
+                    ""
+                }
+            ),
             ClientSettingsSection::View => self.overview_settings_status(),
             _ => String::new(),
         }
@@ -325,6 +339,10 @@ impl ClientShellState {
             4 => self.step_sidebar_section_toward_spaces(outcome),
             5 => self.step_sidebar_section_toward_agents(outcome),
             6 => self.reset_sidebar_section(outcome),
+            9 => self.toggle_agents_hidden(outcome),
+            10 => self.toggle_agents_collapsed(outcome),
+            11 => self.set_sidebar_spacing(SidebarSpacing::Comfy, outcome),
+            12 => self.set_sidebar_spacing(SidebarSpacing::Compact, outcome),
             2 | 7 | 8 => {
                 // Text entry replaces the settings popup; restore any unsaved theme preview.
                 self.cancel_settings_overlay();
